@@ -67,6 +67,9 @@ you intentionally want a standalone instance. At the end it prints the
 computer/LAN URL and token, shows the exact directories used, waits for the
 Bridge to become ready, and reports the startup error instead of claiming
 success when a port or proxy is unavailable.
+After configuration succeeds, `node src/launcher.js pair`, `status`, `token`,
+`stop`, and `ensure` also resolve the same Herdr plugin directories from a
+regular shell without repeating the path flags.
 
 ## First setup
 

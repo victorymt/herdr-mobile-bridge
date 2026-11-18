@@ -578,6 +578,37 @@ test('numeric security CLI flags preserve missing and empty values for validatio
   }
 });
 
+test('launcher CLI auto-detects the configured Herdr plugin directories', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'herdr-launcher-plugin-paths-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const pluginConfigDir = join(root, '.config', 'herdr', 'plugins', 'config', 'herdr.mobile-bridge');
+  const pluginStateDir = join(root, '.local', 'state', 'herdr', 'plugins', 'herdr.mobile-bridge');
+  const herdrScript = join(root, 'herdr');
+  await mkdir(pluginConfigDir, { recursive: true });
+  await writeFile(herdrScript, `#!/bin/sh\nprintf '%s\\n' '${pluginConfigDir}'\n`, { mode: 0o755 });
+  await chmod(herdrScript, 0o755);
+
+  const env = { ...process.env, HOME: root, HERDR_BIN_PATH: herdrScript };
+  for (const key of [
+    'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'HERDR_CONFIG_DIR', 'HERDR_SESSION', 'HERDR_SOCKET_PATH',
+    'HERDR_PLUGIN_CONFIG_DIR', 'HERDR_PLUGIN_STATE_DIR',
+    'HERDR_MOBILE_BRIDGE_CONFIG_DIR', 'HERDR_MOBILE_BRIDGE_STATE_DIR',
+    'BRIDGE_CONFIG_DIR', 'BRIDGE_STATE_DIR',
+    'HERDR_BRIDGE_RUNTIME_PATH', 'HERDR_RUNTIME_PATH', 'BRIDGE_RUNTIME_PATH',
+    'HERDR_BRIDGE_RUNTIME_LOCK_PATH', 'HERDR_RUNTIME_LOCK_PATH', 'BRIDGE_RUNTIME_LOCK_PATH',
+  ]) delete env[key];
+
+  const completed = spawnSync(process.execPath, ['src/launcher.js', 'status'], {
+    cwd: process.cwd(),
+    env,
+    encoding: 'utf8',
+  });
+  assert.equal(completed.status, 0, completed.stderr);
+  const status = JSON.parse(completed.stdout);
+  assert.equal(status.config_dir, pluginConfigDir);
+  assert.equal(status.state_dir, pluginStateDir);
+});
+
 test('bridge CLI parser preserves missing and empty numeric security values', () => {
   const flags = [
     ['--rate-limit-per-minute', 'rateLimitPerMinute'],

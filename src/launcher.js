@@ -36,6 +36,7 @@ import {
   MAX_RATE_LIMIT_ENTRIES,
   MIN_RATE_LIMIT_MAX_ENTRIES,
 } from './rate-limit.js';
+import { resolvePluginPaths } from './plugin-paths.js';
 
 const LOCK_MAX_AGE_MS = 30_000;
 
@@ -563,6 +564,22 @@ function suppliedLauncherConfig(options = {}) {
   return value;
 }
 
+/**
+ * Resolve CLI-only directory defaults before dispatching a launcher command.
+ * Programmatic callers of ensure/status/pair retain their explicit option
+ * semantics; shell users get the same Herdr plugin discovery that configure
+ * uses, so a successful `pnpm run configure` is immediately usable from a
+ * normal terminal.
+ */
+export function resolveLauncherOptions(options = {}) {
+  const resolved = resolvePluginPaths({ ...options, env: options.env || process.env });
+  return {
+    ...options,
+    configDir: resolved.paths.configDir,
+    stateDir: resolved.paths.stateDir,
+  };
+}
+
 /** Ensure one detached gateway process and refresh its session socket marker. */
 export function ensureBridge(options = {}) {
   // `null` is the conventional JavaScript spelling for an omitted optional
@@ -1000,7 +1017,8 @@ export function main(argv = process.argv.slice(2)) {
     process.stdout.write('Usage: node src/launcher.js <ensure|setup|status|token|stop|pair> [--host HOST] [--port PORT] [--lan-host HOST --lan-port PORT] [--lan-allow-cidr CIDR] [--rate-limit-per-minute N] [--rate-limit-burst N] [--rate-limit-max-entries N] [--request-body-timeout-ms N] [--config-dir DIR] [--state-dir DIR] [--json]\n');
     return null;
   }
-  const { command, options } = parsed;
+  const { command } = parsed;
+  const options = resolveLauncherOptions(parsed.options);
   if (command === 'pair') return pairBridge(options).then((result) => {
     process.stdout.write(options.json ? `${JSON.stringify(result)}\n` : `一次性配对码：${result.code}\n5 分钟内有效，只能使用一次。配对后可控制当前 Herdr 会话。\n`);
     return result;

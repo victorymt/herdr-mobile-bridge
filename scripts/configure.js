@@ -2,8 +2,7 @@
 
 import { copyFile, chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { homedir, networkInterfaces as osNetworkInterfaces } from 'node:os';
+import { networkInterfaces as osNetworkInterfaces } from 'node:os';
 import { stdin as defaultInput, stdout as defaultOutput } from 'node:process';
 import { createInterface } from 'node:readline/promises';
 import { isIP } from 'node:net';
@@ -18,7 +17,6 @@ import {
   DEFAULT_PORT,
   DEFAULT_REQUEST_BODY_TIMEOUT_MS,
   loadConfigSync,
-  resolvePaths,
 } from '../src/config.js';
 import { parseAllowedCidrs } from '../src/network-acl.js';
 import {
@@ -29,11 +27,11 @@ import {
   MIN_RATE_LIMIT_MAX_ENTRIES,
 } from '../src/rate-limit.js';
 import { ensureBridge, statusBridge, stopBridge } from '../src/launcher.js';
+import { resolvePluginPaths } from '../src/plugin-paths.js';
 
 const MAX_REQUEST_BODY_TIMEOUT_MS = 60_000;
 const STARTUP_TIMEOUT_MS = 5_000;
 const STARTUP_POLL_INTERVAL_MS = 100;
-const HERDR_PLUGIN_ID = 'herdr.mobile-bridge';
 const MODES = Object.freeze({
   local: 'local',
   lan: 'lan',
@@ -105,14 +103,6 @@ function parseCliValue(argv, index, inline, flag) {
   return { value: next, consumed: true };
 }
 
-function firstNonEmpty(env, names) {
-  for (const name of names) {
-    const value = env?.[name];
-    if (typeof value === 'string' && value.trim()) return value.trim();
-  }
-  return undefined;
-}
-
 /**
  * Resolve the wizard target independently from the launcher's process
  * environment. Herdr injects both plugin roots when it starts the plugin, but
@@ -121,50 +111,7 @@ function firstNonEmpty(env, names) {
  * directory before falling back to the standalone XDG layout.
  */
 export function resolveWizardPaths(options = {}) {
-  const env = options.env || process.env;
-  const explicit = options.configDir !== undefined || options.stateDir !== undefined;
-  if (explicit) {
-    return {
-      paths: resolvePaths(env, { configDir: options.configDir, stateDir: options.stateDir }),
-      source: 'explicit',
-    };
-  }
-
-  const envConfig = firstNonEmpty(env, ['HERDR_PLUGIN_CONFIG_DIR']);
-  const envState = firstNonEmpty(env, ['HERDR_PLUGIN_STATE_DIR']);
-  if (envConfig || envState) {
-    return {
-      paths: resolvePaths(env, { configDir: envConfig, stateDir: envState }),
-      source: 'environment',
-    };
-  }
-
-  const command = options.herdrCommand || env.HERDR_BIN_PATH || 'herdr';
-  const run = options.execFileSync || execFileSync;
-  let herdrConfigDir;
-  try {
-    herdrConfigDir = String(run(command, ['plugin', 'config-dir', HERDR_PLUGIN_ID], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 2_000,
-    })).trim();
-    if (!herdrConfigDir) herdrConfigDir = undefined;
-  } catch {
-    herdrConfigDir = undefined;
-  }
-  if (herdrConfigDir) {
-    const home = firstNonEmpty(env, ['HOME', 'USERPROFILE']) || homedir();
-    const stateHome = firstNonEmpty(env, ['XDG_STATE_HOME']) || join(home, '.local', 'state');
-    const stateDir = join(stateHome, 'herdr', 'plugins', HERDR_PLUGIN_ID);
-    return {
-      paths: resolvePaths(env, { configDir: herdrConfigDir, stateDir }),
-      source: 'herdr',
-    };
-  }
-  return {
-    paths: resolvePaths(env),
-    source: 'standalone',
-  };
+  return resolvePluginPaths(options);
 }
 
 export function parseArgs(argv = process.argv.slice(2)) {

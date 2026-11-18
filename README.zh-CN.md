@@ -54,6 +54,8 @@ pnpm run configure
 即使从普通 shell 运行，向导也会自动定位已注册的 Herdr 插件目录；如果要故意使用独立实例，
 可传入 `--config-dir` 和 `--state-dir` 覆盖目录。向导结束时会显示电脑/LAN 地址、token 以及
 实际使用的目录，等待 Bridge 真正就绪；端口冲突或 LAN proxy 失败时会报告错误，不会误报成功。
+配置成功后，普通 shell 中的 `node src/launcher.js pair`、`status`、`token`、`stop` 和 `ensure`
+也会自动定位同一个 Herdr 插件目录，无需重复传入路径。
 
 ## 首次设置
 
