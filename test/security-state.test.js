@@ -123,4 +123,9 @@ test('runtime process identity mismatch is refused before signalling a PID', () 
     processInspector: () => ({ startTime: '10', cmdline: 'node /opt/herdr-mobile-bridge/src/index.js' }),
   });
   assert.equal(match, true);
+  const startTimeOnly = processMatchesRuntime(runtime, {
+    processApi,
+    processInspector: () => ({ startTime: '10' }),
+  });
+  assert.equal(startTimeOnly, true);
 });

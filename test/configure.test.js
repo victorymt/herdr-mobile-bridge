@@ -217,3 +217,33 @@ test('apply reports a detached startup failure instead of claiming success', asy
   assert.deepEqual(calls, ['status', 'ensure', 'status']);
   await rm(root, { recursive: true, force: true });
 });
+
+test('apply reports an immediate ensure startup failure with the recorded detail', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'herdr-configure-ensure-failure-'));
+  const stateDir = join(root, 'state');
+  await mkdir(stateDir, { recursive: true });
+  await writeFile(join(stateDir, 'startup-error.log'), '2026-01-01 listen EADDRINUSE\n');
+  const output = outputBuffer();
+  const calls = [];
+  const result = await runWizard({
+    configDir: join(root, 'config'),
+    stateDir,
+    output,
+    ask: queuedAnswers(['1', '', 'n', 'y']),
+    launcher: {
+      statusBridge() { calls.push('status'); return { running: false }; },
+      ensureBridge() {
+        calls.push('ensure');
+        const error = new Error('Bridge 子进程在就绪前退出');
+        error.pid = 99;
+        throw error;
+      },
+      stopBridge() { calls.push('stop'); return { stopped: true }; },
+    },
+  });
+  assert.equal(result.applied, false);
+  assert.equal(result.applyResult.reason, 'startup_failed');
+  assert.match(output.text(), /EADDRINUSE/);
+  assert.deepEqual(calls, ['status', 'ensure']);
+  await rm(root, { recursive: true, force: true });
+});

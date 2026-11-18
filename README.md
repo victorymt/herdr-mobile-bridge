@@ -89,11 +89,12 @@ node src/launcher.js status --config-dir "$PLUGIN_CONFIG_DIR" --state-dir "$PLUG
 `setup` only creates or confirms the configuration and credentials; `ensure`
 starts the Bridge. On the computer, open the `url` printed by `status`, which
 defaults to `http://127.0.0.1:8787`. The service is ready only when `status`
-reports `running:true`: `started:true` from `ensure` means that a detached
-child was spawned, not that its listener is ready. If `running:false` appears,
-check `startup-error.log` in the state directory for the last failure before
-retrying. A `runtime_stale:true` result means the marker belongs to an exited
-process and can be ignored after resolving the reported error.
+reports `running:true`. `ensure` waits for the loopback listener and, when
+enabled, the LAN proxy to become ready before publishing `runtime.json` and
+returning `started:true`. A startup failure makes the command fail and records
+the reason in `startup-error.log` in the state directory. A `runtime_stale:true`
+result means the marker belongs to an exited process and can be ignored after
+resolving the reported error.
 
 Open `http://127.0.0.1:8787` in the computer's browser and enter the printed
 token. This loopback address works only on the computer running Bridge; a
@@ -181,10 +182,10 @@ reported by `node src/launcher.js setup` (or set `HERDR_LAN_PROXY_HOST` and
 If you use one-shot CLI values, pass the same listener and security options to
 `status`. Its `url` field always describes the loopback Bridge
 (`http://127.0.0.1:8787`); the phone URL is the separate LAN proxy address.
-`ensure` starts a detached process asynchronously, so `started:true` means
-that the child was spawned, not that its listeners are ready. Poll `status`
-until `running:true` and (when enabled) `lan_proxy_running:true`. If they stay
-false, inspect the plugin log and check for a port conflict. A `pending:true`
+`ensure` starts a detached process and waits for the loopback listener and,
+when enabled, the LAN proxy to become ready before publishing `runtime.json`.
+A startup failure exits unsuccessfully; inspect the plugin log and check for a
+port conflict. A `pending:true`
 result means another launcher invocation currently holds the startup lock;
 wait briefly and poll `status` instead of starting another copy.
 

@@ -1,20 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { existsSync, writeFileSync } from 'node:fs';
 import { chmod, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { assertBridgeHost, assertLanProxyHost, configFingerprint, loadConfig, loadConfigSync, parsePort, resolvePaths } from '../src/config.js';
 import { createBridgeServer, parseArgs as parseBridgeArgs } from '../src/index.js';
 import {
-  ensureBridge,
+  ensureBridge as ensureBridgeWithReadyCheck,
   parseArgs as parseLauncherArgs,
   processAlive,
   statusBridge,
   stopBridge,
 } from '../src/launcher.js';
 import { StateStore } from '../src/state-store.js';
+
+function ensureBridge(options = {}) {
+  return ensureBridgeWithReadyCheck({ waitForReady: false, ...options });
+}
 
 test('config generates stable owner/secret/VAPID files in private dirs', async () => {
   const root = await mkdtemp(join(tmpdir(), 'herdr-config-test-'));
@@ -43,11 +49,158 @@ test('launcher does not spawn when runtime PID is alive and acquires a lock for 
   const alive = ensureBridge({ config, processApi, processInspector, spawn() { spawned += 1; return { pid: 1234, unref() {} }; } });
   assert.equal(alive.started, true);
   assert.equal(spawned, 1);
+  await writeFile(config.runtimePath, JSON.stringify(alive.runtime));
   const second = ensureBridge({ config, processApi, processInspector, spawn() { spawned += 1; return { pid: 1234, unref() {} }; } });
   assert.equal(second.started, false);
+  assert.equal(second.running, true);
   assert.equal(spawned, 1);
   assert.equal(processAlive(0, processApi), false);
   await rm(root, { recursive: true, force: true });
+});
+
+test('ensure waits for a child-owned runtime marker instead of publishing one before listen', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'herdr-launcher-ready-marker-'));
+  const deadProcess = { kill() { const error = new Error('dead'); error.code = 'ESRCH'; throw error; } };
+  const config = loadConfigSync({
+    configDir: join(root, 'config-a'),
+    stateDir: join(root, 'state-a'),
+    token: 't',
+    secret: 's',
+    persistGenerated: false,
+  });
+  let terminated = false;
+  const aliveProcess = {
+    kill(pid, signal) {
+      if (signal === 'SIGTERM') terminated = true;
+      if (pid === 5501) return true;
+      const error = new Error('dead');
+      error.code = 'ESRCH';
+      throw error;
+    },
+  };
+  assert.throws(() => ensureBridgeWithReadyCheck({
+    config,
+    processApi: aliveProcess,
+    processInspector: () => undefined,
+    startupTimeoutMs: 0,
+    spawn() { return { pid: 5501, unref() {} }; },
+  }), /未在 0ms 内就绪/);
+  assert.equal(existsSync(config.runtimePath), false);
+  assert.equal(terminated, true);
+
+  const readyConfig = loadConfigSync({
+    configDir: join(root, 'config-b'),
+    stateDir: join(root, 'state-b'),
+    token: 't',
+    secret: 's',
+    persistGenerated: false,
+  });
+  const readyRuntime = {
+    pid: 5502,
+    host: '127.0.0.1',
+    port: 49_321,
+    socket_path: readyConfig.socketPath,
+    started_at: new Date().toISOString(),
+    entry: '/tmp/herdr-mobile-bridge/src/index.js',
+    process_start_time: '12345',
+    config_fingerprint: readyConfig.configFingerprint,
+  };
+  const result = ensureBridgeWithReadyCheck({
+    config: readyConfig,
+    processApi: { kill(pid, signal) { return pid === 5502 && signal === 0; } },
+    processInspector: () => ({ startTime: '12345', cmdline: 'node /tmp/herdr-mobile-bridge/src/index.js' }),
+    startupTimeoutMs: 100,
+    startupPollIntervalMs: 1,
+    spawn() {
+      writeFileSync(readyConfig.runtimePath, JSON.stringify(readyRuntime));
+      return { pid: 5502, unref() {} };
+    },
+  });
+  assert.equal(result.started, true);
+  assert.equal(result.running, true);
+  assert.equal(result.pid, 5502);
+  assert.equal(result.runtime.port, 49_321);
+  assert.deepEqual(JSON.parse(await readFile(readyConfig.runtimePath, 'utf8')), readyRuntime);
+  await rm(root, { recursive: true, force: true });
+});
+
+test('ensure publishes runtime only after a real detached bridge is listening', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'herdr-launcher-real-ready-'));
+  const config = loadConfigSync({
+    configDir: join(root, 'config'),
+    stateDir: join(root, 'state'),
+    socketPath: join(root, 'herdr.sock'),
+    port: 0,
+    token: 'owner-token',
+    secret: 'hook-secret',
+    persistGenerated: false,
+  });
+  let stopped = false;
+  t.after(async () => {
+    if (!stopped) {
+      try { stopBridge({ config }); } catch { /* best effort */ }
+    }
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const result = ensureBridgeWithReadyCheck({
+    config,
+    startupTimeoutMs: 5_000,
+    startupPollIntervalMs: 10,
+  });
+  assert.equal(result.started, true);
+  assert.equal(result.running, true);
+  assert.ok(result.runtime.port > 0);
+  assert.equal(result.runtime.pid, result.pid);
+  assert.equal(result.runtime.launcher_pid, process.pid);
+  assert.match(result.runtime.entry, /\/src\/index\.js$/);
+  assert.match(result.runtime.process_start_time, /^\d+$/);
+
+  const persisted = JSON.parse(await readFile(config.runtimePath, 'utf8'));
+  assert.equal(persisted.pid, result.pid);
+  assert.equal(persisted.port, result.runtime.port);
+  assert.equal(persisted.entry, result.runtime.entry);
+  assert.equal(persisted.process_start_time, result.runtime.process_start_time);
+  const health = await fetch(`http://127.0.0.1:${result.runtime.port}/healthz`);
+  assert.equal(health.status, 200);
+
+  const stop = stopBridge({ config });
+  assert.equal(stop.stopped, true);
+  stopped = true;
+  for (let attempt = 0; attempt < 100 && processAlive(result.pid); attempt += 1) {
+    await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+  }
+  assert.equal(processAlive(result.pid), false);
+});
+
+test('ensure leaves no runtime marker when the detached listener fails', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'herdr-launcher-real-failure-'));
+  const blocker = createNetServer();
+  await new Promise((resolveListen, rejectListen) => {
+    blocker.once('error', rejectListen);
+    blocker.listen(0, '127.0.0.1', resolveListen);
+  });
+  t.after(async () => {
+    await new Promise((resolveClose) => blocker.close(resolveClose));
+    await rm(root, { recursive: true, force: true });
+  });
+  const config = loadConfigSync({
+    configDir: join(root, 'config'),
+    stateDir: join(root, 'state'),
+    socketPath: join(root, 'herdr.sock'),
+    port: blocker.address().port,
+    token: 'owner-token',
+    secret: 'hook-secret',
+    persistGenerated: false,
+  });
+
+  assert.throws(() => ensureBridgeWithReadyCheck({
+    config,
+    startupTimeoutMs: 2_000,
+    startupPollIntervalMs: 10,
+  }), /EADDRINUSE|监听|就绪/);
+  assert.equal(existsSync(config.runtimePath), false);
+  assert.match(await readFile(join(config.stateDir, 'startup-error.log'), 'utf8'), /EADDRINUSE/);
 });
 
 test('launcher propagates resolved settings to the detached gateway', async () => {
@@ -224,6 +377,23 @@ test('createBridgeServer matches launcher config injection validation', async ()
     herdrClient: { snapshot: async () => ({}) },
   });
   assert.equal(server.config.host, '127.0.0.1');
+  const metadataServer = await createBridgeServer({
+    config: server.config,
+    herdrClient: { snapshot: async () => ({}) },
+    runtimeMetadata: {
+      launcher_pid: 1234,
+      entry: '/tmp/herdr-mobile-bridge/src/index.js',
+      process_start_time: '9876',
+      lan_proxy_running: true,
+      extra: 'must-not-survive',
+    },
+  });
+  assert.deepEqual(metadataServer.runtimeMetadata, {
+    launcher_pid: 1234,
+    entry: '/tmp/herdr-mobile-bridge/src/index.js',
+    process_start_time: '9876',
+  });
+  await metadataServer.close();
   await server.close();
   await rm(root, { recursive: true, force: true });
 });
@@ -422,7 +592,7 @@ test('launcher rejects comma-containing ACL array entries before spawning a chil
   await rm(root, { recursive: true, force: true });
 });
 
-test('custom runtime marker paths create their missing parent directories', async () => {
+test('custom runtime marker paths stay resolved while launcher lifecycle paths are prepared', async () => {
   const root = await mkdtemp(join(tmpdir(), 'herdr-launcher-nested-runtime-'));
   const runtimePath = join('markers', 'nested', 'runtime.json');
   const lockPath = join('locks', 'nested', 'runtime.lock');
@@ -457,6 +627,9 @@ test('custom runtime marker paths create their missing parent directories', asyn
   assert.equal(result.started, true);
   const resolvedRuntimePath = join(root, runtimePath);
   assert.equal(result.config.runtimePath, resolvedRuntimePath);
+  assert.equal(existsSync(resolvedRuntimePath), false);
+  await mkdir(join(root, 'markers', 'nested'), { recursive: true });
+  await writeFile(resolvedRuntimePath, JSON.stringify(result.runtime));
   assert.equal((await stat(resolvedRuntimePath)).isFile(), true);
   assert.equal((await stat(join(root, 'locks', 'nested'))).isDirectory(), true);
   const status = statusBridge({ config, cwd: root, processApi, processInspector: () => undefined });
@@ -504,6 +677,7 @@ test('injected config does not inherit ambient state-path aliases', () => {
     const dead = { kill() { const error = new Error('dead'); error.code = 'ESRCH'; throw error; } };
     const result = ensureBridge({
       config,
+      waitForReady: false,
       processApi: dead,
       processInspector: () => undefined,
       spawn(_exec, _args, options) { childEnv = options.env; return { pid: 4324, unref() {} }; },
@@ -974,6 +1148,7 @@ test('launcher refuses to reuse a live process when the security fingerprint cha
     spawn() { spawned += 1; return { pid: 4321, unref() {} }; },
   });
   assert.equal(first.started, true);
+  await writeFile(config.runtimePath, JSON.stringify(first.runtime));
   const changed = loadConfigSync({ ...base, rateLimitBurst: 10 });
   const second = ensureBridge({ config: changed, processApi, processInspector: () => undefined, spawn() { spawned += 1; return { pid: 9999, unref() {} }; } });
   assert.equal(second.started, false);

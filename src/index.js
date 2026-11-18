@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 
 import { loadConfig, resolvePaths } from './config.js';
 import { HerdrSocketClient } from './herdr-client.js';
+import { inspectProcess } from './process-identity.js';
 import { BridgeServer } from './server.js';
 import { LanProxy } from './lan-proxy.js';
 import { TokenBucketLimiter } from './rate-limit.js';
@@ -40,6 +41,18 @@ function clearStartupError(options = {}) {
   const path = startupErrorPath(options);
   if (!path) return;
   try { rmSync(path, { force: true }); } catch { /* best effort */ }
+}
+
+function launcherRuntimeMetadata() {
+  if (String(process.env.HERDR_BRIDGE_DETACHED ?? '').trim() !== '1') return {};
+  const metadata = {};
+  const launcherPid = Number(process.env.HERDR_BRIDGE_LAUNCHER_PID);
+  if (Number.isSafeInteger(launcherPid) && launcherPid > 0) metadata.launcher_pid = launcherPid;
+  const entry = String(process.env.HERDR_BRIDGE_RUNTIME_ENTRY ?? '').trim();
+  if (entry.startsWith('/') && !entry.includes('\\')) metadata.entry = entry;
+  const identity = inspectProcess(process.pid);
+  if (identity?.startTime) metadata.process_start_time = String(identity.startTime);
+  return metadata;
 }
 
 export { BridgeServer } from './server.js';
@@ -370,7 +383,7 @@ export async function main(argv = process.argv.slice(2)) {
     return null;
   }
   try {
-    const server = await startBridge(cli);
+    const server = await startBridge({ ...cli, runtimeMetadata: launcherRuntimeMetadata() });
     clearStartupError(cli);
     const address = server.address();
     process.stdout.write(`herdr-mobile-bridge listening on http://${authorityHost(address.host)}:${address.port}\n`);

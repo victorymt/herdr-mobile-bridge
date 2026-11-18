@@ -311,16 +311,20 @@ node src/launcher.js pair
 - `pair`、`status`、`token`、`stop`、`ensure` 均从普通 shell 自动命中 configure
   使用的同一个插件目录；
 - 新增回归测试，验证无路径参数的 launcher CLI 会解析到 Herdr 插件配置目录和状态目录；
+- launcher 不再在 spawn 后立即写入 runtime；子进程只在回环监听成功后写入 runtime，
+  launcher 等待 PID、实际端口、配置指纹以及可选的 LAN proxy 就绪状态匹配后才返回成功；
+- detached 子进程会记录 `launcher_pid`、入口路径和 `process_start_time`，保留 PID 复用防护；
+- 启动失败或超时会终止未就绪子进程并返回错误，不留下指向失败子进程的 runtime marker；
 - 中英文 README 已补充该行为说明。
 
 验证结果：
 
-- `node --test`：224/224 通过；
-- `node scripts/check.js`：21 个 JavaScript 文件语法检查通过；
+- `node --test`：228/228 通过；
+- `node scripts/check.js`：22 个 JavaScript 文件语法检查通过；
 - 修复后直接执行 `node src/launcher.js pair --json` 成功返回有效 8 位配对码；
 - `node src/launcher.js status` 自动显示插件目录中的运行实例，不再读取独立目录的陈旧 marker。
+- 真实 detached Bridge 成功监听后 runtime 才出现；端口冲突用例确认失败时不发布 runtime。
 
 尚未在本修复中处理的风险：
 
-- `ensure` 仍可能在子进程监听成功前发布 runtime marker；
 - 端口被其他非 launcher 实例占用时，pair 的错误分类仍可继续增强。

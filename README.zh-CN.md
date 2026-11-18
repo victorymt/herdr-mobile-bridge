@@ -73,8 +73,9 @@ node src/launcher.js status --config-dir "$PLUGIN_CONFIG_DIR" --state-dir "$PLUG
 
 `setup` 只负责生成或确认配置和令牌；`ensure` 才会启动 Bridge。浏览器在电脑上访问
 `status` 输出的 `url`，默认是 `http://127.0.0.1:8787`。只有当 `status` 显示
-`running:true` 时服务才真正就绪；`ensure` 输出的 `started:true` 仅表示已创建后台子进程，
-不代表监听器已经启动。若看到 `running:false`，先查看状态目录中的 `startup-error.log` 再重试。
+`running:true` 时服务才真正就绪。`ensure` 会等待回环监听器成功建立；启用 LAN proxy 时还会
+等待代理就绪，然后才发布 `runtime.json` 并返回 `started:true`。启动失败时命令会失败，并可在
+状态目录的 `startup-error.log` 中查看原因。
 如果出现 `runtime_stale:true`，表示 runtime 标记属于已退出的进程，解决错误后可以忽略它。
 
 在电脑浏览器中打开 `http://127.0.0.1:8787`，在登录表单中输入打印出的令牌。这个地址只能
@@ -147,9 +148,9 @@ node src/launcher.js stop
 
 如果使用一次性的 CLI 参数，请在 `status` 中重复相同的监听器和安全参数。`status` 的 `url`
 字段始终描述回环 Bridge（`http://127.0.0.1:8787`）；手机应使用单独的 LAN proxy 地址。
-`ensure` 会异步启动 detached 进程，因此 `started:true` 只表示子进程已创建，并不表示监听器
-已经就绪。请轮询 `status`，直到看到 `running:true`，并在启用代理时看到
-`lan_proxy_running:true`。如果一直为 false，请检查插件日志和端口冲突。`pending:true` 表示
+`ensure` 会启动 detached 进程，但会等待回环监听器就绪；启用代理时也会等待
+`lan_proxy_running:true`，成功后 `runtime.json` 才会出现。如果启动失败，请检查插件日志和
+端口冲突。`pending:true` 表示
 另一个 launcher 调用当前持有启动锁；请稍等后轮询 `status`，不要再启动一个副本。
 
 ### LAN ACL、限流和请求体超时

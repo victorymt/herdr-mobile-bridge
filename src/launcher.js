@@ -37,8 +37,12 @@ import {
   MIN_RATE_LIMIT_MAX_ENTRIES,
 } from './rate-limit.js';
 import { resolvePluginPaths } from './plugin-paths.js';
+import { inspectProcess } from './process-identity.js';
 
 const LOCK_MAX_AGE_MS = 30_000;
+const DEFAULT_STARTUP_TIMEOUT_MS = 5_000;
+const DEFAULT_STARTUP_POLL_INTERVAL_MS = 50;
+const STARTUP_WAIT_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 
 function authorityHost(host) {
   const value = String(host ?? '').trim();
@@ -68,41 +72,76 @@ export function processAlive(pid, processApi = process) {
   }
 }
 
-/**
- * Read the Linux process identity used by runtime markers. The bridge is a
- * Linux-only plugin, but keeping this probe best-effort preserves compatibility
- * with injected process APIs and older markers on non-/proc filesystems.
- */
-function inspectProcess(pid) {
-  const numeric = Number(pid);
-  if (!Number.isInteger(numeric) || numeric <= 0) return undefined;
-  let startTime;
-  let cmdline;
-  try {
-    const stat = readFileSync(`/proc/${numeric}/stat`, 'utf8');
-    const closingParen = stat.lastIndexOf(')');
-    if (closingParen >= 0) {
-      const fields = stat.slice(closingParen + 1).trim().split(/\s+/);
-      // After the comm field, index 19 is field 22 (starttime).
-      if (fields[19]) startTime = fields[19];
-    }
-  } catch {
-    // /proc may be unavailable in a test or restricted container.
-  }
-  try {
-    cmdline = readFileSync(`/proc/${numeric}/cmdline`, 'utf8');
-  } catch {
-    // Best effort; start time is sufficient when available.
-  }
-  if (!startTime && !cmdline) return undefined;
-  return { startTime, cmdline };
-}
-
 function safeInspectProcess(pid, inspector) {
   try {
     return (inspector || inspectProcess)(pid);
   } catch {
     return undefined;
+  }
+}
+
+function sleepSync(milliseconds) {
+  if (milliseconds > 0) Atomics.wait(STARTUP_WAIT_BUFFER, 0, 0, milliseconds);
+}
+
+function lastStartupError(stateDir) {
+  try {
+    return readFileSync(join(stateDir, 'startup-error.log'), 'utf8').trim().split('\n').at(-1) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function clearStartupError(stateDir) {
+  try { unlinkSync(join(stateDir, 'startup-error.log')); } catch { /* best effort */ }
+}
+
+function startupRuntimeReady(runtime, childPid, config, processApi, processInspector, expectedStartTime) {
+  if (Number(runtime?.pid) !== Number(childPid)) return false;
+  const port = Number(runtime?.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) return false;
+  if (!processAlive(childPid, processApi)) return false;
+  if (safeInspectProcess(childPid, processInspector)?.state === 'Z') return false;
+  if (expectedStartTime && String(runtime.process_start_time ?? '') !== String(expectedStartTime)) return false;
+  if (config.lanProxyHost) {
+    if (runtime.lan_proxy_running !== true) return false;
+    const lanPort = Number(runtime.lan_proxy_port);
+    if (!runtime.lan_proxy_host || !Number.isInteger(lanPort) || lanPort < 1 || lanPort > 65_535) return false;
+  }
+  if (config.configFingerprint && runtime.config_fingerprint
+    && runtime.config_fingerprint !== config.configFingerprint) return false;
+  return true;
+}
+
+function waitForStartupRuntime(options) {
+  const configuredTimeout = Number(options.timeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS);
+  const configuredInterval = Number(options.intervalMs ?? DEFAULT_STARTUP_POLL_INTERVAL_MS);
+  const timeoutMs = Number.isFinite(configuredTimeout)
+    ? Math.max(0, configuredTimeout)
+    : DEFAULT_STARTUP_TIMEOUT_MS;
+  const intervalMs = Number.isFinite(configuredInterval)
+    ? Math.max(1, configuredInterval)
+    : DEFAULT_STARTUP_POLL_INTERVAL_MS;
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    const runtime = readJson(options.runtimePath);
+    if (startupRuntimeReady(
+      runtime,
+      options.childPid,
+      options.config,
+      options.processApi,
+      options.processInspector,
+      options.expectedStartTime,
+    )) {
+      return { ok: true, runtime };
+    }
+    const identity = safeInspectProcess(options.childPid, options.processInspector);
+    if (!processAlive(options.childPid, options.processApi) || identity?.state === 'Z') {
+      return { ok: false, reason: 'process_exited', runtime };
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return { ok: false, reason: 'timeout', runtime };
+    sleepSync(Math.min(intervalMs, remaining));
   }
 }
 
@@ -116,16 +155,21 @@ export function processMatchesRuntime(runtime, options = {}) {
   const processApi = options.processApi || process;
   const pid = Number(runtime?.pid);
   if (!processAlive(pid, processApi)) return false;
+  const actual = safeInspectProcess(pid, options.processInspector);
+  // A zombie may still satisfy kill(pid, 0), but it can no longer serve the
+  // runtime marker. Treat it as exited so stale markers are detected promptly.
+  if (actual?.state === 'Z') return false;
   const expectedStart = runtime?.process_start_time;
   const expectedEntry = runtime?.entry;
   if (!expectedStart && !expectedEntry) return true;
-  const actual = safeInspectProcess(pid, options.processInspector);
   // Keep old/injected environments working when /proc cannot be inspected.
   if (!actual) return true;
   if (expectedStart && actual.startTime && String(expectedStart) !== String(actual.startTime)) return false;
   if (expectedStart && !actual.startTime) return false;
   if (expectedEntry && actual.cmdline && !actual.cmdline.includes(String(expectedEntry))) return false;
-  if (expectedEntry && !actual.cmdline) return false;
+  // A matched start time already identifies the process. Do not reject the
+  // marker merely because a transient /proc read omitted cmdline.
+  if (expectedEntry && !actual.cmdline && !actual.startTime) return false;
   return true;
 }
 
@@ -648,7 +692,7 @@ export function ensureBridge(options = {}) {
       ...runtimeSecurityMetadata(config),
     };
     try { writeRuntime(runtimePath, refreshed); } catch { /* status marker is best effort */ }
-    return { started: false, pid: Number(runtime.pid), runtime: refreshed, config };
+    return { started: false, running: true, pid: Number(runtime.pid), runtime: refreshed, config };
   }
   if (!acquireLock(lockPath)) {
     const pending = readJson(runtimePath);
@@ -668,7 +712,7 @@ export function ensureBridge(options = {}) {
         ...runtimeSecurityMetadata(config),
       };
       try { writeRuntime(runtimePath, refreshed); } catch { /* best effort */ }
-      return { started: false, pid: Number(afterLock.pid), runtime: refreshed, config };
+      return { started: false, running: true, pid: Number(afterLock.pid), runtime: refreshed, config };
     }
     const entry = options.entry || fileURLToPath(new URL('./index.js', import.meta.url));
     const entryPath = resolve(entry);
@@ -689,6 +733,8 @@ export function ensureBridge(options = {}) {
     // ensureBridge usable with a small injected config in tests/embedders.
     const resolvedEnv = {
       HERDR_BRIDGE_CONFIG_INJECTED: childConfigInjected ? '1' : undefined,
+      HERDR_BRIDGE_LAUNCHER_PID: String(process.pid),
+      HERDR_BRIDGE_RUNTIME_ENTRY: entryPath,
       HERDR_PLUGIN_CONFIG_DIR: config.configDir,
       HERDR_PLUGIN_STATE_DIR: config.stateDir,
       HERDR_BRIDGE_RUNTIME_PATH: config.runtimePath,
@@ -751,6 +797,7 @@ export function ensureBridge(options = {}) {
     // receives one authoritative value for each setting.
     for (const key of [
       'HERDR_BRIDGE_CONFIG_INJECTED',
+      'HERDR_BRIDGE_LAUNCHER_PID', 'HERDR_BRIDGE_RUNTIME_ENTRY',
       'HERDR_PLUGIN_CONFIG_DIR', 'HERDR_MOBILE_BRIDGE_CONFIG_DIR', 'BRIDGE_CONFIG_DIR',
       'HERDR_PLUGIN_STATE_DIR', 'HERDR_MOBILE_BRIDGE_STATE_DIR', 'BRIDGE_STATE_DIR',
       'HERDR_BRIDGE_RUNTIME_PATH', 'HERDR_RUNTIME_PATH', 'BRIDGE_RUNTIME_PATH',
@@ -800,15 +847,15 @@ export function ensureBridge(options = {}) {
       if (value === undefined || value === null) delete childEnv[key];
       else if (typeof value !== 'string') childEnv[key] = String(value);
     }
+    clearStartupError(config.stateDir);
     const child = spawn(options.execPath || process.execPath, [entryPath, ...(options.args || [])], {
       cwd: options.cwd || dirname(entryPath),
       env: childEnv,
       detached: true,
       stdio: 'ignore',
     });
-    if (typeof child.unref === 'function') child.unref();
     const childPid = Number(child.pid);
-    const marker = {
+    const pendingMarker = {
       pid: childPid,
       host: config.host,
       port: config.port,
@@ -819,9 +866,37 @@ export function ensureBridge(options = {}) {
       ...runtimeSecurityMetadata(config),
     };
     const identity = safeInspectProcess(childPid, options.processInspector);
-    if (identity?.startTime) marker.process_start_time = String(identity.startTime);
-    writeRuntime(runtimePath, marker);
-    return { started: true, pid: childPid, runtime: marker, config };
+    if (identity?.startTime) pendingMarker.process_start_time = String(identity.startTime);
+    if (options.waitForReady === false) {
+      if (typeof child.unref === 'function') child.unref();
+      return { started: true, pending: true, pid: childPid, runtime: pendingMarker, config };
+    }
+    const configuredStartupTimeout = Number(options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS);
+    const startupTimeoutMs = Number.isFinite(configuredStartupTimeout)
+      ? Math.max(0, configuredStartupTimeout)
+      : DEFAULT_STARTUP_TIMEOUT_MS;
+    const startup = waitForStartupRuntime({
+      runtimePath,
+      childPid,
+      config,
+      processApi,
+      processInspector: options.processInspector,
+      expectedStartTime: identity?.startTime,
+      timeoutMs: startupTimeoutMs,
+      intervalMs: options.startupPollIntervalMs,
+    });
+    if (!startup.ok) {
+      try { processApi.kill(childPid, options.startupKillSignal || 'SIGTERM'); } catch { /* best effort */ }
+      const detail = lastStartupError(config.stateDir);
+      const reason = startup.reason === 'timeout'
+        ? `Bridge 未在 ${startupTimeoutMs}ms 内就绪`
+        : 'Bridge 子进程在就绪前退出';
+      const startupError = new Error(detail ? `${reason}: ${detail}` : reason);
+      startupError.pid = childPid;
+      throw startupError;
+    }
+    if (typeof child.unref === 'function') child.unref();
+    return { started: true, running: true, pid: childPid, runtime: startup.runtime, config };
   } finally {
     releaseLock(lockPath);
   }
@@ -1025,7 +1100,7 @@ export function main(argv = process.argv.slice(2)) {
   });
   if (command === 'ensure') {
     const result = ensureBridge(options);
-    process.stdout.write(`${JSON.stringify({ started: result.started, pending: Boolean(result.pending), running: Boolean(result.running), restartRequired: Boolean(result.restartRequired), reason: result.reason, pid: result.pid, host: result.config.host, port: result.config.port })}\n`);
+    process.stdout.write(`${JSON.stringify({ started: result.started, pending: Boolean(result.pending), running: Boolean(result.running), restartRequired: Boolean(result.restartRequired), reason: result.reason, pid: result.pid, host: result.config.host, port: result.runtime?.port ?? result.config.port })}\n`);
     return result;
   }
   if (command === 'stop') {

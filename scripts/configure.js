@@ -444,7 +444,17 @@ async function runApply(ask, output, options, paths) {
       return { applied: false, status: stopped, reason: 'stop_timeout' };
     }
   }
-  const result = launcher.ensureBridge({ configDir: paths.configDir, stateDir: paths.stateDir });
+  let result;
+  try {
+    result = launcher.ensureBridge({ configDir: paths.configDir, stateDir: paths.stateDir });
+  } catch (error) {
+    const detail = await readStartupError(paths.stateDir) || error.message;
+    outputLine(output, `Bridge 启动失败或未就绪（pid=${error.pid ?? 'unknown'}）。`);
+    outputLine(output, `启动错误：${detail}`);
+    outputLine(output, `配置目录：${paths.configDir}`);
+    outputLine(output, `状态目录：${paths.stateDir}`);
+    return { applied: false, reason: 'startup_failed', error, startupError: detail };
+  }
   const ready = await waitForStatus(
     launcher,
     paths,

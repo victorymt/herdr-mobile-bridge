@@ -618,6 +618,19 @@ export class BridgeServer {
     this.config.configFingerprint = configFingerprint(this.config);
     this.publicDir = resolve(options.publicDir || this.config.publicDir || PUBLIC_DIR);
     this.logger = options.logger || console;
+    this.runtimeMetadata = {};
+    if (options.runtimeMetadata && typeof options.runtimeMetadata === 'object'
+      && !Array.isArray(options.runtimeMetadata)) {
+      const launcherPid = Number(options.runtimeMetadata.launcher_pid);
+      if (Number.isSafeInteger(launcherPid) && launcherPid > 0) this.runtimeMetadata.launcher_pid = launcherPid;
+      const entry = options.runtimeMetadata.entry;
+      if (typeof entry === 'string' && entry.length <= 4_096
+        && entry.startsWith('/') && !entry.includes('\\')) {
+        this.runtimeMetadata.entry = entry;
+      }
+      const processStartTime = String(options.runtimeMetadata.process_start_time ?? '');
+      if (/^\d{1,64}$/.test(processStartTime)) this.runtimeMetadata.process_start_time = processStartTime;
+    }
     this.herdrClient = options.herdrClient;
     this.networkInterfaces = options.networkInterfaces || networkInterfaces;
     // `loadConfig()` exposes canonical push-policy names. Keep historical
@@ -864,6 +877,7 @@ export class BridgeServer {
     const address = this.address();
     try {
       await this.store.setRuntime({
+        ...this.runtimeMetadata,
         pid: process.pid,
         host,
         port: address.port,
