@@ -114,6 +114,7 @@ before(async () => {
   });
   assert.equal(login.status, 200);
   const loginBody = await login.json();
+  assert.equal(loginBody.owner_access, true);
   if (loginBody.access_token) authHeader = `Bearer ${loginBody.access_token}`;
   authCookie = collectCookies(login.headers.get('set-cookie'));
   const csrfCookie = authCookie.split('; ').find((entry) => entry.startsWith('XSRF-TOKEN='));
@@ -131,6 +132,8 @@ test('health is public and protected routes reject missing auth', async () => {
   assert.equal((await health.json()).ok, true);
   const state = await request('/api/state', { auth: false });
   assert.equal(state.status, 401);
+  const diagnostics = await request('/api/diagnostics', { auth: false });
+  assert.equal(diagnostics.status, 401);
   const queryToken = await request('/api/stream?token=owner-token', { auth: false });
   assert.equal(queryToken.status, 401, 'long-lived credentials must not authenticate through an SSE URL by default');
   const discovery = await request('/api/discovery', { auth: false });
@@ -138,12 +141,11 @@ test('health is public and protected routes reject missing auth', async () => {
   const discoveryBody = await discovery.json();
   assert.deepEqual(discoveryBody.lan_proxy, {
     enabled: false,
-    host: null,
-    port: null,
     running: false,
     urls: ['http://192.168.1.20:18787'],
   });
-  assert.match(discoveryBody.hints.manual_forward, /^socat TCP-LISTEN:18787,bind=<LAN_IP>,reuseaddr,fork TCP:127\.0\.0\.1:\d+$/);
+  assert.equal(discoveryBody.bridge, undefined);
+  assert.equal(discoveryBody.hints, undefined);
   const discoveryQr = await request('/api/discovery?qr=1', { auth: false });
   assert.equal(discoveryQr.status, 200);
   const qrBody = await discoveryQr.json();
@@ -151,6 +153,23 @@ test('health is public and protected routes reject missing auth', async () => {
   assert.match(qrSvg, /^<svg\b/);
   assert.match(qrSvg, /shape-rendering="crispEdges"/);
   assert.doesNotMatch(qrSvg, /owner-token|token|secret/i);
+});
+
+test('owner diagnostics centralize internal identifiers and network details', async () => {
+  const response = await request('/api/diagnostics?subscription_id=test');
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.auth.owner, true);
+  assert.equal(body.service.pid, process.pid);
+  assert.equal(body.bridge.host, '127.0.0.1');
+  assert.equal(body.bridge.socket_path, '/tmp/herdr-test.sock');
+  assert.equal(body.herdr.protocol, 99);
+  assert.equal(body.state.counts.workspaces, 1);
+  assert.equal(body.state.focus.pane_id, 'w1:p1');
+  assert.match(body.network.hints.manual_forward, /^socat TCP-LISTEN:18787,bind=<LAN_IP>,reuseaddr,fork TCP:127\.0\.0\.1:\d+$/);
+  assert.equal(body.push.status.registered, false);
+  assert.equal(body.push.subscription_count, 0);
+  assert.doesNotMatch(JSON.stringify(body), /owner-token|hook-secret|test-private-key/);
 });
 
 test('failed bridge listen cleans up the listener so a retry cannot inherit stale state', async () => {

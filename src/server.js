@@ -761,6 +761,21 @@ export class BridgeServer {
     };
   }
 
+  /** Public discovery is limited to reachability; internal details are owner-only. */
+  publicConnectionInfo(req) {
+    const info = this.connectionInfo(req);
+    return {
+      ok: true,
+      service: info.service,
+      lan_proxy: {
+        enabled: info.lan_proxy.enabled,
+        running: info.lan_proxy.running,
+        urls: info.lan_proxy.urls,
+      },
+      request: info.request,
+    };
+  }
+
   /**
    * Return the public connection hints and, when explicitly requested, local
    * QR SVGs. QR generation is opt-in because the discovery endpoint is also
@@ -769,7 +784,7 @@ export class BridgeServer {
    * arbitrary request data can enter the image.
    */
   async connectionInfoWithQr(req) {
-    const info = this.connectionInfo(req);
+    const info = this.publicConnectionInfo(req);
     const urls = Array.isArray(info.lan_proxy?.urls) ? info.lan_proxy.urls : [];
     const qr = {};
     for (const value of urls.slice(0, MAX_DISCOVERY_QR_CODES)) {
@@ -1067,7 +1082,7 @@ export class BridgeServer {
     if (req.method === 'GET' && pathname === '/api/discovery') {
       if (rejectUnexpectedBody(req, res)) return;
       const includeQr = url.searchParams.get('qr') === '1' || url.searchParams.get('include_qr') === '1';
-      writeJson(res, 200, includeQr ? await this.connectionInfoWithQr(req) : this.connectionInfo(req));
+      writeJson(res, 200, includeQr ? await this.connectionInfoWithQr(req) : this.publicConnectionInfo(req));
       return;
     }
 
@@ -1111,6 +1126,16 @@ export class BridgeServer {
 
     if (req.method === 'POST' || req.method === 'DELETE') {
       this.requireMutationSecurity(req, url, authResult);
+    }
+
+    if (req.method === 'GET' && pathname === '/api/diagnostics') {
+      if (rejectUnexpectedBody(req, res)) return;
+      if (authResult.owner !== true) {
+        writeError(res, 403, 'owner_required', 'owner diagnostics require an owner session');
+        return;
+      }
+      writeJson(res, 200, await this.readDiagnostics(req, url, authResult));
+      return;
     }
 
     if (pathname === '/api/auth/logout') {
@@ -1238,6 +1263,112 @@ export class BridgeServer {
     return body;
   }
 
+  async readDiagnostics(req, url, authResult) {
+    let runtime = {};
+    try { runtime = await this.store.getRuntime(); } catch { /* best effort */ }
+    let state;
+    let stateError;
+    try {
+      state = await this.readState();
+    } catch (error) {
+      stateError = String(error?.message || error || 'state unavailable').slice(0, 240);
+    }
+    let subscriptions = [];
+    try { subscriptions = await this.store.listSubscriptions(); } catch { /* best effort */ }
+    const subscriptionId = url.searchParams.get('subscription_id');
+    let pushStatus;
+    if (subscriptionId && subscriptionId.length <= 128) {
+      pushStatus = await this.push.worker?.status(subscriptionId).catch(() => undefined);
+    }
+    const network = this.connectionInfo(req);
+    const address = this.address();
+    const runtimeFields = {};
+    for (const key of [
+      'pid', 'launcher_pid', 'host', 'port', 'socket_path', 'started_at',
+      'process_start_time', 'entry', 'lan_proxy_running', 'lan_proxy_host',
+      'lan_proxy_port', 'lan_proxy_error', 'config_fingerprint', 'acl_enabled',
+      'rate_limit_per_minute', 'rate_limit_burst', 'rate_limit_max_entries',
+      'request_body_timeout_ms',
+    ]) {
+      if (runtime?.[key] !== undefined) runtimeFields[key] = runtime[key];
+    }
+    const panes = Array.isArray(state?.panes) ? state.panes : [];
+    const workspaces = Array.isArray(state?.workspaces) ? state.workspaces : [];
+    const tabs = Array.isArray(state?.tabs) ? state.tabs : [];
+    const agents = Array.isArray(state?.agents) ? state.agents : [];
+    return {
+      ok: true,
+      generated_at: new Date().toISOString(),
+      auth: {
+        kind: authResult.kind,
+        owner: authResult.owner === true,
+        expires_at: Number.isFinite(Number(authResult.expiresAt))
+          ? new Date(Number(authResult.expiresAt)).toISOString()
+          : null,
+      },
+      service: {
+        version: this.config.version || '0.1.0',
+        pid: process.pid,
+        uptime_seconds: Math.floor(process.uptime()),
+        started_at: runtime?.started_at || this.startedAt?.toISOString() || null,
+      },
+      herdr: {
+        version: state?.version || null,
+        protocol: state?.protocol ?? null,
+      },
+      bridge: {
+        host: address.host,
+        port: address.port,
+        socket_path: this.config.socketPath || null,
+        socket_present: Boolean(this.config.socketPath && existsSync(this.config.socketPath)),
+        config_dir: this.config.configDir || null,
+        state_dir: this.config.stateDir || null,
+        loopback: isLocalAddress(address.host, '127.0.0.1'),
+      },
+      config: {
+        lan_proxy_enabled: Boolean(this.config.lanProxyHost),
+        lan_proxy_allowed_cidrs: this.config.lanProxyAllowedCidrs || [],
+        cookie_secure: this.config.cookieSecure === true,
+        allowed_origin: this.config.allowedOrigin || '',
+        rate_limit_per_minute: this.config.rateLimitPerMinute,
+        rate_limit_burst: this.config.rateLimitBurst,
+        rate_limit_max_entries: this.config.rateLimitMaxEntries,
+        request_body_timeout_ms: this.config.requestBodyTimeoutMs,
+      },
+      network,
+      runtime: runtimeFields,
+      state: {
+        error: stateError || null,
+        counts: {
+          workspaces: workspaces.length,
+          tabs: tabs.length,
+          panes: panes.length,
+          agents: agents.length,
+          persisted_statuses: Object.keys(state?.pane_statuses || {}).length,
+        },
+        focus: {
+          workspace_id: state?.focused_workspace_id || null,
+          tab_id: state?.focused_tab_id || null,
+          pane_id: state?.focused_pane_id || null,
+        },
+        workspaces,
+        tabs,
+        panes,
+        agents,
+        persisted_statuses: state?.pane_statuses || {},
+      },
+      push: {
+        subscription_count: subscriptions.length,
+        public_key_configured: Boolean(this.push.publicKey),
+        status: pushStatus || null,
+      },
+      events: {
+        generation: this.eventBus.generation || null,
+        latest_seq: this.eventBus.latest?.()?.seq ?? 0,
+      },
+    };
+  }
+
   async handlePairingCode(req, res) {
     if (!this.requestOriginAllowed(req)) return writeError(res, 403, 'origin_forbidden', 'request Origin is not allowed');
     if (!isLoopback(req) || !this.auth.verifyOwnerToken(parseBearer(req.headers.authorization))) {
@@ -1269,6 +1400,7 @@ export class BridgeServer {
     const secureCookies = this.cookieSecureForRequest(req);
     writeJson(res, 200, {
       ok: true,
+      owner_access: result.owner === true,
       expires_at: new Date(result.expiresAt).toISOString(),
       expires_in: Math.max(0, Math.floor((result.expiresAt - Date.now()) / 1000)),
     }, {

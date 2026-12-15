@@ -78,16 +78,17 @@ export class AuthManager {
     // locally readable event-hook environment leak full mobile control.
     const candidate = input.token ?? input.access_token ?? input.password;
     if (!this.verifyOwnerToken(candidate)) return { ok: false, reason: 'invalid_credentials' };
-    return this.createSession();
+    return this.createSession({ owner: true });
   }
 
-  createSession() {
+  createSession(options = {}) {
     this.prune();
     const session = this.random();
     const csrf = this.random();
     const expiresAt = this.clock() + this.ttlMs;
-    this.sessions.set(session, { expiresAt, csrf });
-    return { ok: true, session, csrf, expiresAt };
+    const owner = options.owner === true;
+    this.sessions.set(session, { expiresAt, csrf, owner });
+    return { ok: true, session, csrf, expiresAt, owner };
   }
 
   createPairingCode() {
@@ -120,7 +121,7 @@ export class AuthManager {
       if (pending.attempts >= 5) this.resetPairing();
       return { ok: false };
     }
-    const session = this.createSession();
+    const session = this.createSession({ owner: false });
     this.resetPairing();
     return session;
   }
@@ -158,13 +159,14 @@ export class AuthManager {
     this.prune();
     const candidate = this.extractSession(request, url, options);
     if (!candidate) return { ok: false, reason: 'missing_credentials' };
-    if (this.verifyOwnerToken(candidate)) return { ok: true, kind: 'owner', token: candidate };
+    if (this.verifyOwnerToken(candidate)) return { ok: true, kind: 'owner', owner: true, token: candidate };
     const stored = this.sessions.get(candidate);
     const expiresAt = typeof stored === 'number' ? stored : stored?.expiresAt;
     if (expiresAt && expiresAt > this.clock()) {
       return {
         ok: true,
         kind: 'session',
+        owner: stored?.owner === true,
         token: candidate,
         expiresAt,
         csrf: typeof stored === 'object' ? stored.csrf : undefined,

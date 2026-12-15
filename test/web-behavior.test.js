@@ -43,14 +43,32 @@ function taskState() {
   };
 }
 
+function diagnosticsState() {
+  return {
+    ok: true,
+    auth: { kind: 'session', owner: true, expires_at: null },
+    service: { version: 'test', pid: 1234, uptime_seconds: 61, started_at: new Date().toISOString() },
+    herdr: { version: 'test', protocol: 2 },
+    bridge: { host: '127.0.0.1', port: 8787, socket_path: '/tmp/herdr.sock', socket_present: true, config_dir: '/tmp/config', state_dir: '/tmp/state', loopback: true },
+    config: { lan_proxy_enabled: false, lan_proxy_allowed_cidrs: [], cookie_secure: false, allowed_origin: '', rate_limit_per_minute: 120, rate_limit_burst: 30, rate_limit_max_entries: 4096, request_body_timeout_ms: 10000 },
+    network: { bridge: { host: '127.0.0.1', port: 8787 }, lan_proxy: { enabled: false, running: false, urls: [] }, request: { secure: false }, hints: { manual_forward: 'socat TCP-LISTEN:18787,bind=<LAN_IP>,reuseaddr,fork TCP:127.0.0.1:8787' } },
+    runtime: { pid: 1234 },
+    state: { error: null, counts: { workspaces: 1, tabs: 0, panes: 2, agents: 0, persisted_statuses: 0 }, focus: { workspace_id: 'workspace', tab_id: null, pane_id: 'pane-a' }, workspaces: [], tabs: [], panes: [], agents: [], persisted_statuses: {} },
+    push: { subscription_count: 0, public_key_configured: true, status: null },
+    events: { generation: 'generation-1', latest_seq: 7 },
+  };
+}
+
 function assertTargetIdentity(text, paneId, snapshot) {
   const pane = snapshot.panes.find((item) => item.pane_id === paneId);
   const workspace = snapshot.workspaces.find((item) => item.workspace_id === pane.workspace_id);
-  assert.ok(text.includes(paneId), `target must include pane ID ${paneId}: ${text}`);
-  assert.ok(text.includes(workspace.workspace_id) || text.includes(workspace.label), `target must identify its workspace: ${text}`);
+  const label = pane.title || pane.terminal_title_stripped || pane.label || pane.display_agent || pane.agent;
+  assert.equal(text.includes(paneId), false, `default UI must not expose internal pane ID ${paneId}: ${text}`);
+  assert.ok(text.includes(label), `target must include its readable label ${label}: ${text}`);
+  assert.ok(text.includes(workspace.label), `target must identify its workspace: ${text}`);
 }
 
-function page(t, { bootPending = false, signedIn = true, initialOnline = true, initialState = state(), cacheRecord = null, sessionMarker = false, url = 'http://localhost/', beforeBoot } = {}) {
+function page(t, { bootPending = false, signedIn = true, ownerSession = false, initialOnline = true, initialState = state(), cacheRecord = null, sessionMarker = false, url = 'http://localhost/', beforeBoot } = {}) {
   const errors = [];
   const virtualConsole = new VirtualConsole();
   virtualConsole.on('jsdomError', (error) => errors.push(error.message));
@@ -69,6 +87,7 @@ function page(t, { bootPending = false, signedIn = true, initialOnline = true, i
   const streams = [];
   let currentState = initialState;
   let online = initialOnline;
+  let ownerSignedIn = ownerSession;
   Object.defineProperty(window.navigator, 'onLine', { get: () => online });
   class EventSource extends window.EventTarget {
     static CLOSED = 2;
@@ -110,9 +129,11 @@ function page(t, { bootPending = false, signedIn = true, initialOnline = true, i
       // response already received while its body or continuation was pending.
       return item.promise;
     }
-    if (path === '/api/auth/logout') signedIn = false;
-    if (['/api/auth/login', '/api/auth/pair'].includes(path)) signedIn = true;
+    if (path === '/api/auth/logout') { signedIn = false; ownerSignedIn = false; }
+    if (path === '/api/auth/login') { signedIn = true; ownerSignedIn = true; return Promise.resolve(reply({ ok: true, owner_access: true })); }
+    if (path === '/api/auth/pair') { signedIn = true; ownerSignedIn = false; return Promise.resolve(reply({ ok: true, owner_access: false })); }
     if (path === '/api/state') return Promise.resolve(signedIn ? reply(currentState) : reply({}, 401));
+    if (path === '/api/diagnostics') return Promise.resolve(ownerSignedIn ? reply(diagnosticsState()) : reply({ error: { code: 'owner_required', message: 'owner diagnostics require an owner session' } }, 403));
     if (path.endsWith('/output')) return Promise.resolve(reply({ text: `Output for ${path}` }));
     if (path === '/api/discovery') return Promise.resolve(reply({ lan_proxy: { urls: [] } }));
     return Promise.resolve(reply({ ok: true }));
@@ -190,6 +211,22 @@ test('mobile initial paint ignores closed status details while the first task is
   assert.equal(ui.window.scrollY, 0);
 });
 
+test('owner diagnostics stay hidden for task sessions and contain internal details only after owner login', async (t) => {
+  const ui = page(t, { signedIn: true });
+  await tick();
+  assert.equal(ui.$('diagnostics-details').hidden, true);
+  assert.equal(ui.window.document.body.textContent.includes('pane-a'), false);
+  assert.equal(ui.window.document.body.textContent.includes('socat'), false);
+
+  ui.login();
+  await tick();
+  await tick();
+  assert.equal(ui.$('diagnostics-details').hidden, false);
+  assert.match(ui.$('diagnostics-output').textContent, /"pane_id": "pane-a"/);
+  assert.match(ui.$('diagnostics-output').textContent, /socat TCP-LISTEN/);
+  assert.match(ui.$('status-grid').textContent, /v2/);
+});
+
 test('mobile navigation protection does not pull an entirely offscreen task into view', async (t) => {
   const ui = mobilePage(t, { taskTop: 700, taskBottom: 780 });
   await tick();
@@ -263,7 +300,7 @@ test('selecting a task updates its summary and disambiguates same-named agents w
     assertTargetIdentity(ui.$(id).textContent, 'pane-b', snapshot);
   }
   assertTargetIdentity(ui.$('desktop-focus').textContent, 'pane-a', snapshot);
-  assert.equal(ui.$('metric-focus').textContent, 'pane-a', 'the separately labelled computer display still describes actual focus');
+  assert.equal(ui.$('metric-focus').textContent, 'Codex', 'the separately labelled computer display still describes actual focus');
   assert.equal(ui.window.document.querySelector('[data-focus-pane="pane-a"]').disabled, true);
   assert.equal(ui.window.document.querySelector('[data-focus-pane="pane-b"]').disabled, false);
   assert.equal(ui.requests.some((request) => request.path.startsWith('/api/focus/')), false);
@@ -288,8 +325,8 @@ test('overview task cards prioritize blocked work and open the correct pane with
   await tick();
   assert.equal(ui.$('attention-view').hidden, false);
   assert.equal(ui.$('context-pane').value, 'pane-b');
-  assert.equal(ui.$('attention-pane').textContent, 'pane-b');
-  assert.ok(ui.$('attention-workspace').textContent.includes('workspace-b') || ui.$('attention-workspace').textContent.includes('Beta project'));
+  assert.equal(ui.$('attention-pane').textContent, 'Codex');
+  assert.equal(ui.$('attention-workspace').textContent, 'Beta project');
   assert.ok(ui.$('attention-output-console').textContent.includes('/api/panes/pane-b/output'));
   assert.equal(ui.requests.filter((request) => request.path.endsWith('/output')).at(-1).path, '/api/panes/pane-b/output');
   for (const paneId of ['pane-a', 'pane-c']) {
@@ -301,6 +338,85 @@ test('overview task cards prioritize blocked work and open the correct pane with
     assert.ok(ui.$('output-console').textContent.includes(`/api/panes/${paneId}/output`));
   }
   assert.equal(ui.requests.some((request) => request.path.startsWith('/api/focus/')), false);
+});
+
+test('overview filters count all tasks and never switch the reply target or show an unrelated preview', async (t) => {
+  const ui = page(t, { initialState: taskState() });
+  await tick();
+  const filter = (name) => ui.window.document.querySelector(`[data-filter="${name}"]`);
+  const visible = () => [...ui.$('task-list').querySelectorAll('[data-open-pane]')].map((item) => item.dataset.openPane);
+  assert.equal(ui.$('preview-heading').hidden, true);
+  assert.equal(filter('all').querySelector('b').textContent, '3');
+  assert.equal(filter('blocked').querySelector('b').textContent, '1');
+  ui.change('context-pane', 'pane-b');
+  await tick();
+  assert.equal(ui.$('output-preview').hidden, false);
+  const before = ui.requests.length;
+  filter('working').querySelector('b').click();
+  assert.deepEqual(visible(), ['pane-a']);
+  assert.equal(filter('working').getAttribute('aria-pressed'), 'true');
+  assert.equal(filter('all').getAttribute('aria-pressed'), 'false');
+  assert.equal(ui.$('context-pane').value, 'pane-b');
+  assert.equal(ui.$('output-preview').hidden, true);
+  filter('blocked').click();
+  assert.deepEqual(visible(), ['pane-b']);
+  assert.equal(ui.$('output-preview').hidden, false);
+  assert.equal(ui.requests.length, before);
+  const next = taskState();
+  next.panes[2].agent_status = 'done';
+  ui.setState(next);
+  ui.click('refresh-button');
+  await tick();
+  assert.equal(filter('blocked').querySelector('b').textContent, '0');
+  assert.equal(filter('done').querySelector('b').textContent, '2');
+  assert.deepEqual(visible(), []);
+  assert.match(ui.$('task-list').textContent, /暂无这类任务/);
+  filter('all').click();
+  assert.equal(visible().length, 3);
+});
+
+test('unnamed task numbering stays consistent after sorting, filtering and opening output', async (t) => {
+  const snapshot = state();
+  for (const pane of snapshot.panes) delete pane.title;
+  snapshot.panes[1].agent_status = 'working';
+  snapshot.panes[0].agent_status = 'done';
+  const ui = page(t, { initialState: snapshot });
+  await tick();
+  ui.window.document.querySelector('[data-filter="working"]').click();
+  const card = ui.$('task-list').querySelector('button');
+  assert.match(card.textContent, /任务 2/);
+  card.querySelector('svg').dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
+  await tick();
+  assert.equal(ui.$('app-shell').dataset.panel, 'output');
+  assert.equal(ui.$('agent-heading').textContent, '任务 2');
+  assert.equal(ui.$('context-pane').value, 'pane-b');
+  ui.click('tab-overview');
+  assert.equal(ui.$('app-shell').dataset.panel, 'overview');
+  assert.equal(ui.$('task-list').querySelectorAll('button').length, 1);
+});
+
+test('the overview badge reveals blocked work outside the selected pane and clears stale filters', async (t) => {
+  const ui = page(t, { initialState: taskState() });
+  await tick();
+  const badge = ui.$('other-blocked-count');
+  assert.equal(badge.hidden, true);
+  ui.window.document.querySelector('[data-filter="working"]').click();
+  ui.$('task-list').querySelector('button').click();
+  await tick();
+  assert.equal(badge.hidden, false);
+  assert.equal(badge.textContent, '1');
+  ui.connectivity(false);
+  assert.equal(badge.hidden, true);
+  ui.connectivity(true);
+  await tick();
+  assert.equal(badge.hidden, false);
+  badge.click();
+  assert.equal(ui.$('overview-view').hidden, false);
+  assert.equal(ui.$('task-list').querySelector('button').dataset.openPane, 'pane-b');
+  assert.equal(ui.$('context-pane').value, 'pane-a');
+  ui.$('task-list').querySelector('button').click();
+  await tick();
+  assert.equal(badge.hidden, true);
 });
 
 test('opening a pane on the computer preserves the mobile task and its output', async (t) => {
@@ -370,6 +486,66 @@ for (const status of ['blocked', 'done']) {
   });
 }
 
+test('terminal tools share the screen one at a time and closing them preserves drafts', async (t) => {
+  const ui = page(t, { initialState: taskState() });
+  await tick();
+  const shell = ui.$('app-shell');
+  for (const pane of ['pane-a', 'pane-b']) {
+    ui.$('task-list').querySelector(`[data-open-pane="${pane}"]`).click();
+    await tick();
+    assert.equal(shell.dataset.panel, pane === 'pane-a' ? 'output' : 'attention');
+    assert.ok(shell.classList.contains('terminal-mode'));
+    assert.equal(ui.$('output-tools-toggle').getAttribute('aria-expanded'), 'false');
+    assert.equal(ui.$('input-tools-toggle').getAttribute('aria-expanded'), 'false');
+    ui.$('input-text').value = '草稿';
+    ui.click('input-tools-toggle');
+    assert.ok(ui.$('terminal-keys').open);
+    assert.ok(shell.classList.contains('show-input-tools'));
+    ui.click('output-tools-toggle');
+    assert.equal(ui.$('input-tools-toggle').getAttribute('aria-expanded'), 'false');
+    assert.equal(ui.$('terminal-keys').open, false);
+    assert.ok(shell.classList.contains('show-output-tools'));
+    assert.equal(ui.$('input-text').value, '草稿');
+    ui.click('tab-overview');
+    assert.equal(shell.classList.contains('terminal-mode'), false);
+    assert.equal(shell.classList.contains('show-output-tools'), false);
+  }
+  assert.equal(ui.requests.some(({ path }) => path.startsWith('/api/control/')), false);
+});
+
+test('console reflow keeps following output until the reader scrolls back', async (t) => {
+  let resize;
+  const ui = page(t, { beforeBoot(window) {
+    window.ResizeObserver = class {
+      constructor(callback) { resize = callback; }
+      observe() {}
+    };
+  } });
+  await tick();
+  ui.click('tab-output');
+  await tick();
+  const target = ui.$('output-console');
+  const sync = ui.$('output-view').querySelector('.output-sync');
+  let height = 700;
+  Object.defineProperties(target, {
+    scrollHeight: { value: 1200 },
+    clientHeight: { get: () => height },
+  });
+  resize([{ target }]);
+  target.scrollTop = 500;
+  height = 350;
+  target.dispatchEvent(new ui.window.Event('scroll'));
+  resize([{ target }]);
+  assert.equal(sync.hasAttribute('data-paused'), false);
+  assert.equal(target.scrollTop, target.scrollHeight);
+  target.scrollTop = 200;
+  target.dispatchEvent(new ui.window.Event('scroll'));
+  assert.ok(sync.hasAttribute('data-paused'));
+  height = 600;
+  resize([{ target }]);
+  assert.equal(target.scrollTop, 200);
+});
+
 test('reply and Enter sends the selected pane, text, and enter key through the existing input API', async (t) => {
   const ui = page(t, { initialState: taskState() });
   await tick();
@@ -382,7 +558,207 @@ test('reply and Enter sends the selected pane, text, and enter key through the e
   assert.equal(inputs.length, 1);
   assert.equal(inputs[0].options.method, 'POST');
   assert.deepEqual(JSON.parse(inputs[0].options.body), { pane_id: 'pane-b', text: 'yes，继续', keys: ['enter'] });
+  assert.equal(ui.$('attention-view').hidden, false);
+  assert.equal(ui.$('input-text').value, '');
   assert.equal(ui.requests.some((request) => request.path === '/api/control/prompt' || request.path.startsWith('/api/focus/')), false);
+});
+
+// Capture longer timers without slowing down DOM boot or the test runner.
+function timedPage(t) {
+  const timers = new Map();
+  const ui = page(t, { beforeBoot(window) {
+    const set = window.setTimeout;
+    const clear = window.clearTimeout;
+    window.setTimeout = (fn, delay, ...args) => {
+      if (delay < 400 || !delay) return set(fn, delay, ...args);
+      const id = Symbol();
+      timers.set(id, { delay, fn: () => fn(...args) });
+      return id;
+    };
+    window.clearTimeout = (id) => { if (!timers.delete(id)) clear(id); };
+  } });
+  return {
+    ...ui,
+    hasDelay: (ms) => [...timers.values()].some(({ delay }) => delay === ms),
+    fire(ms) {
+      for (const [id, item] of [...timers]) {
+        if (item.delay === ms && timers.delete(id)) item.fn();
+      }
+    },
+  };
+}
+
+test('output follows a running task without events, preserves text during slow reads and backs off on failure', async (t) => {
+  const ui = timedPage(t);
+  await tick();
+  assert.equal(ui.hasDelay(3000), false);
+  ui.click('tab-output');
+  await tick();
+  assert.equal(ui.$('control-surface').parentElement, ui.$('output-control-slot'));
+  const output = ui.$('output-console');
+  const first = output.firstChild;
+  const status = ui.$('output-view').querySelector('[data-output-status]');
+  const slow = ui.hold('/api/panes/pane-a/output');
+  ui.fire(3000);
+  assert.ok(slow.request);
+  assert.equal(output.firstChild, first);
+  assert.equal(ui.hasDelay(3000), false);
+  slow.respond({}, 503);
+  await tick();
+  assert.match(status.textContent, /更新失败/);
+  assert.equal(output.firstChild, first);
+  const retry = ui.hold('/api/panes/pane-a/output');
+  ui.fire(15000);
+  retry.respond({ text: '新的进度' });
+  await tick();
+  assert.equal(output.textContent, '新的进度');
+  assert.match(status.textContent, /自动更新/);
+  assert.equal(JSON.stringify(ui.cache()).includes('新的进度'), false);
+  ui.change('context-pane', 'pane-b');
+  await tick();
+  assert.equal(ui.hasDelay(3000), false);
+  assert.equal(ui.hasDelay(10000), true);
+  ui.click('tab-overview');
+  assert.equal(ui.hasDelay(10000), false);
+});
+
+test('scroll, pause, clear and backgrounding suspend output until the user resumes', async (t) => {
+  const ui = timedPage(t);
+  await tick();
+  ui.click('tab-output');
+  await tick();
+  const follow = ui.$('output-view').querySelector('[data-output-follow]');
+  const output = ui.$('output-console');
+  const first = output.textContent;
+  const pending = ui.hold('/api/panes/pane-a/output');
+  ui.fire(3000);
+  Object.defineProperty(output, 'scrollHeight', { value: 500 });
+  output.dispatchEvent(new ui.window.Event('scroll'));
+  assert.equal(pending.request.options.signal.aborted, true);
+  pending.respond({ text: 'discard me' });
+  await tick();
+  assert.equal(output.textContent, first);
+  assert.equal(follow.textContent, '恢复更新');
+  assert.equal(ui.hasDelay(3000), false);
+  ui.click('output-jump-latest');
+  await tick();
+  assert.equal(ui.hasDelay(3000), true);
+  follow.click();
+  assert.equal(ui.hasDelay(3000), false);
+  follow.click();
+  await tick();
+  const { document } = ui.window;
+  const visibility = (hidden) => {
+    Object.defineProperty(document, 'hidden', { value: hidden, configurable: true });
+    Object.defineProperty(document, 'visibilityState', { value: hidden ? 'hidden' : 'visible', configurable: true });
+    document.dispatchEvent(new ui.window.Event('visibilitychange'));
+  };
+  visibility(true);
+  assert.equal(ui.hasDelay(3000), false);
+  visibility(false);
+  await tick();
+  assert.equal(ui.hasDelay(3000), true);
+  ui.click('clear-output');
+  const reads = () => ui.requests.filter((req) => req.path.endsWith('/output')).length;
+  const count = reads();
+  ui.streams.at(-1).emit('pane_agent_status_changed', { context: { pane_id: 'pane-a' } });
+  ui.fire(420);
+  assert.equal(reads(), count);
+  assert.equal(ui.hasDelay(3000), false);
+  assert.ok(!output.textContent.includes(first));
+});
+
+test('output reconnect waits for state and an expired background read clears the page', async (t) => {
+  const ui = timedPage(t);
+  await tick();
+  ui.click('tab-output');
+  await tick();
+  ui.connectivity(false);
+  assert.equal(ui.hasDelay(3000), false);
+  const stateRead = ui.hold('/api/state');
+  const outputRead = ui.hold('/api/panes/pane-a/output');
+  ui.connectivity(true);
+  await tick();
+  assert.equal(outputRead.request, undefined);
+  stateRead.respond(state());
+  await tick();
+  await tick();
+  assert.ok(outputRead.request);
+  outputRead.respond({}, 401);
+  await tick();
+  assert.equal(ui.$('app-shell').hidden, true);
+  assert.equal(ui.cache(), undefined);
+  assert.equal(ui.hasDelay(15000), false);
+});
+
+test('terminal keys leave drafts untouched and a reply refreshes the same output panel', async (t) => {
+  const ui = timedPage(t);
+  await tick();
+  ui.click('tab-output');
+  await tick();
+  ui.$('input-text').value = '继续';
+  ui.window.document.querySelector('[data-input-key="up"]').click();
+  await tick();
+  const body = () => JSON.parse(ui.requests.filter((req) => req.path === '/api/control/input').at(-1).options.body);
+  assert.deepEqual(body(), { pane_id: 'pane-a', text: '', keys: ['up'] });
+  assert.equal(ui.$('input-text').value, '继续');
+  ui.window.document.querySelector('[data-input-key="enter"]').click();
+  await tick();
+  assert.deepEqual(body(), { pane_id: 'pane-a', text: '继续', keys: ['enter'] });
+  assert.equal(ui.$('input-text').value, '');
+  const next = ui.hold('/api/panes/pane-a/output');
+  ui.fire(420);
+  next.respond({ text: '已继续' });
+  await tick();
+  assert.equal(ui.$('output-console').textContent, '已继续');
+  assert.equal(ui.$('output-view').hidden, false);
+});
+
+for (const field of ['input', 'prompt']) {
+  test(`${field} drafts stay with their pane across navigation and delayed submissions`, async (t) => {
+    const ui = page(t);
+    await tick();
+    ui.click('tab-output');
+    const editor = ui.$(`${field}-text`);
+    editor.value = '草稿 A';
+    ui.change('context-pane', 'pane-b');
+    assert.equal(editor.value, '');
+    editor.value = '草稿 B';
+    ui.change('context-pane', 'pane-a');
+    assert.equal(editor.value, '草稿 A');
+    const pending = ui.hold(`/api/control/${field}`);
+    ui.submit(`${field}-form`);
+    editor.value = '下一条指令';
+    ui.change('context-pane', 'pane-b');
+    pending.respond({ ok: true });
+    await tick();
+    assert.equal(editor.value, '草稿 B');
+    ui.change('context-pane', 'pane-a');
+    assert.equal(editor.value, '下一条指令');
+    assert.ok(!JSON.stringify(ui.window.localStorage).includes('草稿'));
+    ui.click('logout-button');
+    await tick();
+    ui.login();
+    await tick();
+    ui.change('context-pane', 'pane-b');
+    assert.equal(editor.value, '');
+  });
+}
+
+test('a closed selected task cannot silently redirect a draft to the next task', async (t) => {
+  const ui = page(t);
+  await tick();
+  ui.click('tab-output');
+  ui.$('input-text').value = '只给 A';
+  ui.setState({ ...state(), focused_pane_id: 'pane-b', panes: state().panes.slice(1) });
+  ui.click('refresh-button');
+  await tick();
+  assert.equal(ui.$('context-pane').value, 'pane-a');
+  assert.equal(ui.$('input-text-button').disabled, true);
+  ui.submit('input-form');
+  assert.ok(!ui.requests.some((req) => req.path === '/api/control/input'));
+  ui.change('context-pane', 'pane-b');
+  assert.equal(ui.$('input-text').value, '');
 });
 
 test('desktop and mobile navigation name computer display and replies consistently with one output refresh entry', async (t) => {

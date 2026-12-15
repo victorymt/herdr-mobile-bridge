@@ -23,6 +23,8 @@ test('responsive console keeps discovery controls and selectors at touch size', 
   assert.match(html, /id="context-pane"/);
   assert.match(html, /id="attention-back"/);
   assert.match(html, /id="attention-dismiss"/);
+  assert.match(html, /id="diagnostics-details"/);
+  assert.match(html, /仅 owner 令牌登录可见/);
   assert.match(html, /data-max-bytes="32768"/);
   assert.match(html, /data-max-bytes="8192"/);
   assert.match(app, /class="discovery-link"/);

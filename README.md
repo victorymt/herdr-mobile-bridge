@@ -251,9 +251,18 @@ node src/launcher.js pair
 
 The command requires a running Bridge and uses the local owner token to create an eight-digit code.
 The code is printed only to the terminal, expires after five minutes, and can be used once. It is
-not written to configuration, logs, URLs, or QR codes. The mobile browser exchanges it for the
-same short-lived session used by token login. A token-login fallback remains available in the
-login method selector.
+not written to configuration, logs, URLs, or QR codes. The mobile browser exchanges it for a
+short-lived task session. A token-login fallback remains available in the login method selector.
+
+Token login creates an owner-capable session, while pairing-code login creates an ordinary task
+session. The logged-in **Advanced diagnostics** panel is visible only to owner sessions and
+centralizes bridge/Herdr versions, protocol details, listener and socket paths, internal
+workspace/pane IDs, persisted state, and push queue status. Ordinary task UI does not display
+those identifiers, and `/api/diagnostics` returns `403` for pairing sessions.
+
+Public `/api/discovery` exposes only the LAN URLs, proxy readiness, and HTTPS state needed by the
+login screen. Full network topology and manual `socat` guidance are available only in owner
+diagnostics.
 
 ## Mobile controls
 
@@ -266,6 +275,18 @@ The dashboard is constrained to a single Herdr session:
 - send bounded text plus a small allowlist of interactive keys through
 `pane.send_input` (Enter, Escape, Tab, arrows, Backspace, and selected
   control keys).
+
+Tap a task to follow its output and reply on the same page. Sending a reply
+or a new task keeps the current panel open. Recent output and Pending action
+read the selected pane's last 80 lines about every 3 seconds, or every 10
+seconds for idle and completed tasks. The timestamp shows the last successful
+read. Reads stop while offline or in the background. Scrolling up, pausing, or
+clearing the preview suspends updates until you resume or jump to the latest output.
+
+Use **Input and Enter** to send a reply, or leave the field blank to send Enter
+alone. Terminal keys such as arrows and Escape leave the draft untouched.
+Reply and task drafts stay separate for each pane in page memory and are
+cleared on reload or logout. If a pane disappears, choose another task before sending.
 
 ### Push delivery
 
@@ -300,8 +321,8 @@ state files.
 
 The action panel only preselects the pane named by the notification; it does
 not change Herdr's focus on the computer. Use **Focus computer pane** when
-needed. Output loads once when the panel opens and can be refreshed manually
-with **Refresh output**. If the pane has already closed, the panel keeps the
+needed. Output updates automatically and can also be refreshed manually.
+If the pane has already closed, the panel keeps the
 notification summary and clearly says that output cannot be read, preventing
 an accidental action in another pane.
 

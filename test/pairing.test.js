@@ -19,12 +19,17 @@ test('pairing codes are one-use, expire, rotate and issue ordinary sessions', ()
   assert.equal(auth.pair({ code: first.code }).ok, false);
   const session = auth.pair({ code: second.code });
   assert.equal(session.ok, true);
+  assert.equal(session.owner, false);
   assert.equal(auth.authenticate({ headers: { authorization: `Bearer ${session.session}` } }).kind, 'session');
+  assert.equal(auth.authenticate({ headers: { authorization: `Bearer ${session.session}` } }).owner, false);
   assert.equal(auth.pair({ code: second.code }).ok, false);
   const expired = auth.createPairingCode();
   now += 300_000;
   assert.equal(auth.pair({ code: expired.code }).ok, false);
-  assert.equal(auth.login({ token: 'owner' }).ok, true);
+  const owner = auth.login({ token: 'owner' });
+  assert.equal(owner.ok, true);
+  assert.equal(owner.owner, true);
+  assert.equal(auth.authenticate({ headers: { authorization: `Bearer ${owner.session}` } }).owner, true);
 });
 
 test('five wrong guesses invalidate globally and generation is rate limited', () => {
@@ -55,9 +60,11 @@ test('pairing HTTP endpoints require owner Bearer to generate and protect sessio
   const responses = await Promise.all([post('/api/auth/pair', { code }), post('/api/auth/pair', { code })]);
   assert.deepEqual(responses.map((response) => response.status).sort(), [200, 401]);
   const success = responses.find((response) => response.status === 200);
+  assert.equal((await success.clone().json()).owner_access, false);
   const cookie = success.headers.getSetCookie().map((value) => value.split(';')[0]).join('; ');
   assert.match(success.headers.get('set-cookie'), /HttpOnly/);
   assert.equal((await fetch(`${base}/api/state`, { headers: { cookie } })).status, 200);
+  assert.equal((await fetch(`${base}/api/diagnostics`, { headers: { cookie } })).status, 403);
   assert.equal((await post('/api/auth/pairing-code', {}, { cookie })).status, 403);
   assert.equal((await post('/api/auth/logout', {}, { cookie })).status, 403);
   const csrf = decodeURIComponent(cookie.match(/XSRF-TOKEN=([^;]+)/)[1]);
