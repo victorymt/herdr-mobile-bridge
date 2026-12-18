@@ -332,8 +332,9 @@ function sanitiseSnapshot(snapshot, persistedStatuses, secret, socketPath) {
   const agentKeys = ['agent_id', 'pane_id', 'workspace_id', 'agent', 'display_agent', 'status', 'agent_status', 'final_status', 'title', 'state_labels'];
   const panes = Array.isArray(snapshot.panes) ? snapshot.panes.slice(0, 512).map((pane) => {
     const clean = pick(pane, paneKeys);
-    const binding = codexBinding(pane, secret, socketPath);
-    if (binding) clean.conversation_key = binding.key;
+    // Only a live Codex pane can assert the absence of a binding. A stored
+    // agent name is just a display hint and must not change control behavior.
+    if (pane?.agent === 'codex') clean.conversation_key = codexBinding(pane, secret, socketPath)?.key ?? null;
     const persisted = persistedStatuses?.[clean.pane_id];
     if (persisted && clean.agent_status === undefined) {
       clean.agent_status = persisted.agent_status || persisted.final_status;
@@ -1516,8 +1517,15 @@ export class BridgeServer {
     const socketPath = this.config.socketPath;
     const snapshot = await this.herdrClient.snapshot();
     const panes = Array.isArray(snapshot?.panes) ? snapshot.panes.filter((pane) => pane?.pane_id === paneId) : [];
-    const binding = panes.length === 1 && codexBinding(panes[0], this.conversationSecret, socketPath);
-    if (!binding || socketPath !== this.config.socketPath || !constantTimeEqual(binding.key, key)) {
+    const pane = panes.length === 1 ? panes[0] : null;
+    const binding = codexBinding(pane, this.conversationSecret, socketPath);
+    // A null control key means the phone saw a Codex pane with no binding.
+    // It must not send into a newly identified conversation. Older clients
+    // omit the field altogether and keep their original pane-only behavior.
+    const matches = key === null
+      ? pane?.agent === 'codex' && !binding
+      : binding && constantTimeEqual(binding.key, key);
+    if (!matches || socketPath !== this.config.socketPath) {
       this.invalidateStateCache();
       throw Object.assign(new Error('conversation changed, refresh state'), { status: 409, code: 'conversation_changed' });
     }

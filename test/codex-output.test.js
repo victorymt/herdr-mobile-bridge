@@ -89,7 +89,7 @@ async function fixture(t) {
     assert.equal(state.panes[0].terminal_title_stripped, '任务 | project');
     return key;
   }
-  return { request, getKey, pane, native, codexClient, herdrClient, reads, terminals, controls };
+  return { request, getKey, pane, native, codexClient, herdrClient, reads, terminals, controls, store: server.store };
 }
 
 function assertTerminal(data) {
@@ -159,7 +159,7 @@ test('a project name and directory alone cannot identify a Codex thread', async 
   const { request, pane, reads } = await fixture(t);
   pane.terminal_title_stripped = '任务 | project';
   const state = await request('/api/state');
-  assert.equal(state.panes[0].conversation_key, undefined);
+  assert.equal(state.panes[0].conversation_key, null);
   assertTerminal(await request(auto));
   assert.equal(reads.length, 0);
 });
@@ -169,7 +169,7 @@ test('even a complete thread ID in a title cannot bind a pane without a terminal
   pane.terminal_title_stripped = `任务 | project | ${threadId}`;
   delete pane.terminal_id;
   const state = await request('/api/state');
-  assert.equal(state.panes[0].conversation_key, undefined);
+  assert.equal(state.panes[0].conversation_key, null);
   assertTerminal(await request(auto));
   assert.equal(reads.length, 0);
 });
@@ -217,6 +217,41 @@ test('a replacement terminal invalidates cached keys for reads and both control 
     assertChanged(await request(`/api/control/${method}`, { body, status: 409 }));
   }
   assert.deepEqual([reads, terminals, controls], [[], [], []]);
+});
+
+test('a stored Codex label alone never changes the control contract of a non-agent pane', async (t) => {
+  const { request, pane, store, controls } = await fixture(t);
+  delete pane.agent;
+  store.listPaneStatuses = async () => ({ [pane.pane_id]: { agent: 'codex' } });
+  const { panes: [mobile] } = await request('/api/state');
+  assert.equal(mobile.agent, 'codex');
+  assert.equal(Object.hasOwn(mobile, 'conversation_key'), false);
+  const body = { pane_id: mobile.pane_id, conversation_key: mobile.conversation_key, text: '继续' };
+  await request('/api/control/input', { body, status: 202 });
+  assertChanged(await request('/api/control/input', { body: { ...body, conversation_key: null }, status: 409 }));
+  assert.equal(controls.length, 1);
+});
+
+test('a phone that saw an unmarked Codex pane cannot send into a newly identified conversation', async (t) => {
+  const { request, pane, herdrClient, controls, reads } = await fixture(t);
+  const marked = pane.terminal_title_stripped;
+  const body = { pane_id: pane.pane_id, conversation_key: null, text: '仅限原任务' };
+  for (const method of ['input', 'prompt']) {
+    const path = `/api/control/${method}`;
+    pane.terminal_title_stripped = '未识别的会话';
+    await request(path, { body, status: 202 });
+    assert.equal((await request('/api/state')).panes[0].conversation_key, null);
+    pane.terminal_title_stripped = marked;
+    assertChanged(await request(path, { body, status: 409 }));
+    assert.ok((await request('/api/state')).panes[0].conversation_key);
+  }
+  pane.terminal_title_stripped = '未识别的会话';
+  for (const panes of [[], [pane, pane], [{ ...pane, agent: 'claude' }]]) {
+    herdrClient.snapshot = async () => ({ panes });
+    assertChanged(await request('/api/control/input', { body, status: 409 }));
+  }
+  assert.deepEqual(controls.map(([method]) => method), ['input', 'prompt']);
+  assert.equal(reads.length, 0);
 });
 
 for (const result of ['success', 'failure']) {
