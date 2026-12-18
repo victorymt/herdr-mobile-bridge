@@ -1,6 +1,7 @@
-# 项目优化计划与实施记录
+# 可靠性与界面优化记录（2026-09-08，已归档）
 
-日期：2026-09-08
+> 以下是 2026 年 9 月的验证记录。文中的标签页、任务卡片和缓存版本已更新。
+> 现行操作见[手机端控制](../../README.zh-CN.md#手机端控制)，开发进展见[项目进度](../implementation-progress.md)。
 
 基线：`npm test` 163/163 通过；`npm run check` 和 `git diff --check` 通过。
 本轮保留已有界面及包管理配置改动，优先处理能复现、能自动回归的可靠性与并发问题。
@@ -14,7 +15,7 @@
 
 仍需外部验收或上游支持：
 
-- 按 `docs/lan-acceptance-checklist.md` 完成真实手机、VPN 和辅助技术验收。
+- 按[手机验收清单](../lan-acceptance-checklist.md)完成真实手机、VPN 和辅助技术验收。
 - 无 ID 事件的乱序识别仍需要上游事件 ID 或有序序号，详见下文边界。
 
 ## 验证记录
@@ -50,7 +51,7 @@
 - `pnpm install --offline --frozen-lockfile` 通过。CI 文件为 `.github/workflows/check.yml`，Node 20/22/24 矩阵尚未在远程执行。
 - 代码知识图谱已刷新。
 - BrowserOS 使用隔离的 localhost Bridge 与假 Herdr 客户端完成登录/退出、窗格输出、普通通知链接、输出刷新、Tab 焦点及菜单 Escape 复测。桌面 1440×1000、手机仿真 390×844 未发现横向溢出、无名称可见控件或缺失图片 alt，捕获的页面错误与未处理 Promise 均为空。测试服务、浏览器页和临时状态已清理。
-- 本机临时证据：[桌面总览](/tmp/herdr-browser-evidence/desktop-overview.png)、[手机总览](/tmp/herdr-browser-evidence/mobile-overview.png)、[手机输出](/tmp/herdr-browser-evidence/mobile-output.png)、[完整报告](/tmp/herdr-browser-evidence/report.json)。这些文件保存在 `/tmp`，不是仓库永久附件。
+- 桌面总览、手机总览、输出截图和浏览器报告只保存在当时的临时目录中。
 - BrowserOS 原生按键派发偶发不稳定，最终键盘处理复测使用真实浏览器中的 `KeyboardEvent`。手机为浏览器仿真；现有辅助标签有 10px 小字，本轮未做完整对比度审计。通知登录首次同步被断网取消的竞态由 DOM 自动回归覆盖，未声称已通过真机验证；真实手机/VPN/推送和辅助技术验收仍待设备环境。
 
 ## 第三阶段：手机端任务与回复流程
@@ -70,6 +71,6 @@
 
 - 浏览器窄屏实测发现长工作区与窗格标识会撑宽任务摘要及电脑显示列表；两处补上断词换行，320px 下复验页面宽度保持 320px。手机通知设置弹层改为相对顶部栏定位，也已验证未越界。
 - BrowserOS 已验证 1440×1000 桌面和 390×844、320px 手机尺寸；同名智能体跨工作区选择、任务卡片进入输出/回复、通知定位及“输入并回车”均通过，假客户端收到正确窗格的文字与 Enter，未触发额外电脑聚焦。可见文字最小 12px，页面未发现横向溢出、无名控件或捕获的页面错误/未处理 Promise。
-- 本机临时截图：[手机首屏](/tmp/herdr-mobile-ux-evidence-bOXzVM/mobile-390-overview.png)、[待处理输出](/tmp/herdr-mobile-ux-evidence-bOXzVM/mobile-390-attention-output.png)、[回复区](/tmp/herdr-mobile-ux-evidence-bOXzVM/mobile-390-attention-reply.png)、[320px 通知设置](/tmp/herdr-mobile-ux-evidence-bOXzVM/narrow-320-notification-settings.png)、[桌面总览](/tmp/herdr-mobile-ux-evidence-bOXzVM/desktop-1440-overview.png)。这些是 `/tmp` 下的隔离夹具截图，不是仓库永久附件或真实终端内容。
+- 手机首屏、待处理输出、回复区、窄屏通知设置和桌面总览截图来自隔离测试，仅保存在当时的临时目录中。
 - 手机验收使用浏览器尺寸仿真，真实手机、VPN、推送投递与完整辅助技术验收仍按原清单执行。
-- [浏览器完整报告](/tmp/herdr-mobile-ux-evidence-bOXzVM/report.json)：部分 BrowserOS 原生点击/填写未派发，改由浏览器 DOM/CDP 触发并使用实际 API 日志核对。未执行完整 WCAG 审计，本次最终浏览器范围未包括展开连接帮助。隔离测试服务、页面、缓存和临时状态已清理，证据文件保留。
+- 部分 BrowserOS 原生点击和填写事件未派发，改由浏览器 DOM/CDP 触发并使用实际 API 日志核对。未执行完整 WCAG 审计，最终浏览器验证未包括展开连接帮助。测试结束后已清理隔离服务、页面、缓存和临时状态。

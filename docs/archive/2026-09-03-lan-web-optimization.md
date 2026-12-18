@@ -1,10 +1,10 @@
-# Herdr Mobile Bridge：纯局域网与 Web 优化 TODO
+# 局域网与 Web 优化计划（2026-09-03，已归档）
 
-> 目标：只通过手机和电脑所在的局域网使用 Bridge。手机可能长期开启其他 VPN，因而不依赖 Tailscale；不使用 VPS、公网映射、Cloudflare 或可配置路由器。
->
-> 建立日期：2026-09-03
->
-> 当前状态：代码实现基本完成，待真实手机/VPN、主机防火墙和辅助技术验收。默认交付路径是可信局域网 HTTP；不包含公网映射或公网托管。若需要浏览器推送，可在同一局域网内另行配置 HTTPS 反向代理。
+> 勾选状态、界面和测试结果记录了 2026 年 9 月的情况。现在请看[项目进度](../implementation-progress.md)。
+> 手机界面已改为会话页。尚待真机确认的项目统一记录在[手机验收清单](../lan-acceptance-checklist.md)。
+
+最初的目标是在手机和电脑所在的可信局域网内使用 Bridge。手机可能长期开启其他 VPN。
+方案不依赖公网端点、专用组网工具或路由器改造。浏览器推送需要另配 HTTPS 反向代理。
 
 ## 1. 目标架构与边界
 
@@ -196,38 +196,16 @@ Herdr Unix socket
 | 慢 SSE 客户端 | 队列有界，必要时断开并要求 resync |
 | 错误 token/CSRF/频率过高 | 分别返回 401/403/429 和可理解提示 |
 
-## 6. 运行与排障备忘
+## 6. 部署验收记录
 
-```bash
-# 查看本机 LAN 地址（选择与手机同一网段的地址）
-ip -4 addr
-
-# 查看 Bridge 状态
-node src/launcher.js status
-
-# 初始化/查看 token（不要写入二维码或日志）
-node src/launcher.js setup
-node src/launcher.js token
-
-# 启用内置 Node LAN proxy（把 <LAN_IP> 替换成电脑地址；host 明确指定后才监听）
-node src/launcher.js ensure --lan-host <LAN_IP> --lan-port 18787
-
-# 或仅在可信 LAN 临时使用外部 socat（不要与内置 proxy 同时占用 18787）
-socat TCP-LISTEN:18787,bind=<LAN_IP>,reuseaddr,fork TCP:127.0.0.1:8787
-
-# 本机检查 Bridge（不是给手机打开的地址）
-curl -fsS http://127.0.0.1:8787/healthz
-
-# 停止 Bridge/proxy
-node src/launcher.js stop
-```
+安装、启动和排障命令见[中文使用说明](../../README.zh-CN.md)。
 
 - [ ] 在主机防火墙放行 `18787/tcp` 仅给家庭/个人 LAN 网段（需按操作系统实际配置并验证）。
 - [x] 若 `cookieSecure` 为 `true`，服务端会根据实际请求协议生成 Cookie：HTTPS 仍使用 `Secure`，
   HTTP-only LAN 访问不会因静态 `Secure` 属性而在登录后立刻失效；仍建议 HTTP-only 路径不要启用该选项。
-- [ ] 若显式设置 `allowedOrigin`，必须包含精确的 LAN origin（例如 `http://192.168.1.20`），否则应移除该覆盖值以使用同源访问。
+- [ ] 若显式设置 `allowedOrigin`，必须包含精确的 LAN 来源（例如 `http://192.168.1.20:18787`），否则应移除该覆盖值以使用同主机访问。
 
-真机、辅助技术和防火墙验收可按 [`docs/lan-acceptance-checklist.md`](../docs/lan-acceptance-checklist.md)
+真机、辅助技术和防火墙验收可按[手机验收清单](../lan-acceptance-checklist.md)
 逐项记录；这些项目不能由本地自动化测试代替。
 
 ## 7. 完成定义与优先级
@@ -239,15 +217,7 @@ node src/launcher.js stop
 
 只有同时满足“手机可在同一 LAN 稳定访问”“VPN LAN bypass 场景有明确反馈”“Bridge 未直接暴露到 LAN”“控制和实时状态在重启/断线后可恢复”时，才算本计划完成。
 
-## 8. 当前工作树注意事项
+## 8. 实现提交记录
 
-`public/icon.svg` 有用户已有修改，必须保留，严禁覆盖或提交。其余实现文件可能处于
-未提交状态；合并或继续开发前以 `git status`/`git diff` 为准，不要使用 reset/checkout
-回滚其他改动。提交时将实现、测试和文档拆分成可审阅的小提交，并确保不把凭据、二维码
-中的长期 token 或完整终端输出写入仓库。
-
-### 实现提交记录
-
-- 实现提交 hash：`94293d5`（LAN 生命周期、配置与推送安全）、`1880fc3`
-  （推送策略别名兼容）和 `eb5ebe0`（桌面/手机 Web、PWA 与视觉回归）；
-  文档提交另行记录。三个提交均明确排除用户已有的 `public/icon.svg` 修改。
+`94293d5` 涉及 LAN 生命周期、配置与推送安全。`1880fc3` 兼容推送策略别名。
+`eb5ebe0` 更新桌面和手机界面、PWA 与视觉回归。三个提交都保留了当时用户对 `public/icon.svg` 的修改。

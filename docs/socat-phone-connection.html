@@ -1,41 +1,192 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>用 socat 把 Herdr Mobile Bridge 接到手机</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>用 socat 临时连接手机和 Herdr Mobile Bridge</title>
   <style>
-    :root{--paper:#fffdf8;--ink:#292724;--muted:#746e67;--accent:#9b4f3f;--accent-soft:#f7ebe5;--rule:#e7ddd2;--bg:#eee9e1;--code:#292827}
-    *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--ink);font-family:Georgia,"Noto Serif SC","Songti SC",serif;line-height:1.8}
-    main{max-width:930px;margin:38px auto;background:var(--paper);padding:56px 72px;box-shadow:0 12px 35px #4e40331c}
-    header{border-bottom:1px solid var(--rule);padding-bottom:28px;margin-bottom:28px}h1{font-size:clamp(2rem,4vw,3.2rem);line-height:1.2;margin:0 0 12px;color:#332a26}h2{font-size:1.65rem;margin:2.6rem 0 1rem;padding-top:8px;border-top:1px solid var(--rule);color:#4a302a}h3{font-size:1.15rem;color:var(--accent);margin-top:1.6rem}.subtitle{color:var(--muted);font-size:1.08rem}.toc{background:#fbf5ed;border:1px solid var(--rule);padding:20px 24px;margin:28px 0 34px}.toc strong{color:var(--accent)}.toc ul{columns:2;margin:10px 0 0;padding-left:20px}.toc a,a{color:var(--accent);text-decoration:none;border-bottom:1px solid #c99b8e}.toc a:hover,a:hover{color:#5c2e25;border-bottom-color:var(--accent)}h2 a{float:right;font-size:.72rem;font-weight:normal;color:var(--muted);border:0}.thesis,.takeaway{border-left:4px solid var(--accent);background:var(--accent-soft);padding:16px 20px;margin:22px 0}.flow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:22px 0}.node{background:#fff;border:1px solid #d9c9bc;padding:10px 14px;border-radius:7px;text-align:center}.arrow{color:var(--accent);font-size:1.5rem}pre{background:var(--code);color:#f8efe6;border-radius:7px;padding:17px 19px;overflow-x:auto;line-height:1.55;font-family:"SFMono-Regular",Consolas,monospace;font-size:.88rem}code{font-family:"SFMono-Regular",Consolas,monospace;background:#f1e9e1;padding:.12em .3em;border-radius:3px;font-size:.9em}pre code{background:none;padding:0}.note{color:var(--muted);font-size:.93rem}.warn{border:1px solid #d7a58e;background:#fff5ef;padding:14px 18px}.ok{border:1px solid #b7cbb8;background:#f3faf2;padding:14px 18px}table{border-collapse:collapse;width:100%;margin:16px 0 22px;font-size:.95rem}th,td{border-bottom:1px solid var(--rule);padding:10px 12px;text-align:left;vertical-align:top}th{background:#f8f1e9;color:#57372f}ol,ul{padding-left:1.35rem}.refs{font-size:.94rem;color:var(--muted)}footer{border-top:1px solid var(--rule);margin-top:42px;padding-top:18px;color:var(--muted);font-size:.88rem}
-    @media(max-width:720px){main{margin:0;padding:30px 22px;box-shadow:none}.toc ul{columns:1}.flow{display:block}.node{display:inline-block;margin:4px 0}.arrow{display:inline-block;margin:0 5px}h2 a{font-size:.65rem}}
+    :root {
+      --paper: #fffdf8;
+      --ink: #292724;
+      --muted: #665e56;
+      --accent: #914533;
+      --rule: #e7ddd2;
+      --tint: #fbf5ed;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #eee9e1;
+      color: var(--ink);
+      font-family: Georgia, "Noto Serif SC", "Songti SC", serif;
+      line-height: 1.8;
+      overflow-wrap: anywhere;
+    }
+    main {
+      max-width: 930px;
+      margin: 38px auto;
+      padding: 48px clamp(1rem, 7vw, 72px);
+      background: var(--paper);
+      box-shadow: 0 12px 35px #4e40331c;
+    }
+    h1 { font-size: clamp(1.75rem, 4vw, 2.7rem); line-height: 1.35; margin: .25em 0; }
+    h2 { font-size: 1.4rem; line-height: 1.5; margin: 0 0 .75em; color: #4a302a; }
+    p { margin: .75em 0; }
+    .kicker { font: 600 .85rem/1.6 system-ui, sans-serif; color: var(--accent); margin: 0; }
+    .notice { border-left: 4px solid var(--accent); background: #f7ebe5; padding: 12px 16px; }
+    a { color: var(--accent); text-underline-offset: .2em; }
+    a:hover { color: #5c2e25; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    nav { padding: .5rem 1rem; background: var(--tint); border: 1px solid var(--rule); }
+    nav ul { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(3, 1fr); }
+    nav a, .back { display: flex; align-items: center; min-height: 44px; padding: .35em; }
+    .back { font-size: .9rem; width: fit-content; margin-left: auto; }
+    section, footer { margin-top: 1.6rem; padding-top: 1.4rem; border-top: 1px solid var(--rule); }
+    .route { display: grid; grid-template-columns: repeat(3, 1fr); gap: .75rem; margin: 1.2em 0; }
+    .route div { border: 1px solid var(--rule); border-radius: 6px; padding: .6em; text-align: center; }
+    .route dt { color: var(--muted); font-size: .92em; }
+    dd { margin: 0; }
+    code { font: .9em/1.55 "SFMono-Regular", Consolas, monospace; background: #f1e9e1; border-radius: 3px; }
+    pre {
+      margin: .9em 0;
+      background: #292827;
+      color: #f8efe6;
+      border-radius: 7px;
+      padding: .85rem;
+      overflow-x: auto;
+      line-height: 1.55;
+    }
+    pre code { background: none; font-size: .875rem; }
+    .help dt { font-weight: 700; color: #4a302a; margin-top: 1em; }
+    footer { color: var(--muted); font-size: .95rem; }
+    @media (max-width: 48rem) {
+      main { margin: 0; padding-block: 1.5rem; box-shadow: none; }
+      .route { grid-template-columns: 1fr; gap: .4rem; }
+      .route div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 .5rem; }
+      nav { padding-inline: .5rem; }
+      nav ul { grid-template-columns: repeat(2, 1fr); }
+    }
+    @media (max-width: 17rem) {
+      main { padding-inline: 1rem; }
+      nav ul { grid-template-columns: 1fr; }
+    }
+    @media print {
+      main { margin: 0; padding: 0; box-shadow: none; }
+      nav, .back { display: none; }
+      pre { white-space: pre-wrap; color: inherit; background: none; border: 1px solid var(--rule); }
+    }
   </style>
 </head>
 <body>
 <main>
-  <header id="top"><h1>用 <code>socat</code> 把 Herdr Mobile Bridge 接到手机</h1><p class="subtitle">一条临时、局域网内的 HTTP 转发链路：手机浏览器访问电脑上的桥接服务。</p></header>
-  <nav class="toc" id="toc"><strong>目录</strong><ul><li><a href="#idea">先记住一句话</a></li><li><a href="#model">连接模型</a></li><li><a href="#prepare">准备工作</a></li><li><a href="#command">运行 socat</a></li><li><a href="#login">手机端登录</a></li><li><a href="#security">安全边界</a></li><li><a href="#trouble">排错清单</a></li><li><a href="#refs">项目依据</a></li></ul></nav>
+  <header id="top">
+    <p class="kicker">Herdr Mobile Bridge · 临时访问</p>
+    <h1>用 socat 把手机接到 Bridge</h1>
+    <p id="idea">电脑和手机需连到同一个可信局域网。电脑上应已安装 Bridge 及其依赖、Herdr 和 socat。
+      如果已启用内置局域网代理，可以跳过转发步骤。</p>
+    <p class="notice"><strong>HTTP 会明文传输配对码、会话 Cookie 和任务内容。</strong>
+      只在可信网络上使用。需要加密或手机推送时，请用<a href="Caddyfile.lan.example">局域网 HTTPS 代理</a>。</p>
+  </header>
 
-  <section id="idea"><h2>先记住一句话 <a href="#toc">返回目录 ↑</a></h2><div class="thesis">手机不直接连接 Herdr，也不直接连接 Unix socket。<code>socat</code> 只负责把电脑某个局域网地址上的 TCP 端口，逐连接转发到本机的 Bridge HTTP 端口。</div><p>因此它适合“同一可信 Wi‑Fi 下临时使用”：配置简单、无需改 Bridge 的监听地址，但它本身不提供 HTTPS，也不替你完成登录认证。</p></section>
+  <nav id="toc" aria-label="目录">
+    <ul>
+      <li><a href="#prepare">1. 检查 Bridge</a></li>
+      <li><a href="#command">2. 启动转发</a></li>
+      <li><a href="#login">3. 手机配对</a></li>
+      <li><a href="#security">4. 结束使用</a></li>
+      <li><a href="#trouble">常见问题</a></li>
+      <li><a href="#refs">相关资料</a></li>
+    </ul>
+  </nav>
 
-  <section id="model"><h2>连接模型 <a href="#toc">返回目录 ↑</a></h2><div class="flow"><div class="node">手机浏览器<br><small>http://电脑LAN地址:18787</small></div><span class="arrow">→</span><div class="node"><code>socat</code><br>TCP 转发</div><span class="arrow">→</span><div class="node">Bridge<br><code>127.0.0.1:8787</code></div><span class="arrow">→</span><div class="node">Herdr<br>Unix socket</div></div><table><thead><tr><th>组件</th><th>职责</th><th>项目中的默认值</th></tr></thead><tbody><tr><td>Bridge HTTP 服务</td><td>提供网页、登录、状态和控制 API</td><td><code>127.0.0.1:8787</code></td></tr><tr><td><code>socat</code></td><td>监听电脑 LAN 地址，将 TCP 流转给 loopback</td><td>例如 <code>192.168.1.20:18787</code></td></tr><tr><td>Herdr socket client</td><td>用换行分隔 JSON 调用 Herdr</td><td>由 <code>HERDR_SOCKET_PATH</code> 或会话配置决定</td></tr></tbody></table></section>
+  <section id="prepare">
+    <h2>1. 检查电脑上的 Bridge</h2>
+    <p>在电脑的项目目录打开终端。若启动时指定了目录、端口或安全参数，下文所有启动器命令都要带上相同参数。</p>
+    <pre tabindex="0"><code>node src/launcher.js status</code></pre>
+    <p>如果 <code>running</code> 为 <code>false</code>，先核对 <code>config_dir</code> 和 <code>state_dir</code>。
+      确认是要使用的实例后，再启动并复查状态。已经运行的实例可跳过这两条命令。</p>
+    <pre tabindex="0"><code>node src/launcher.js ensure
+node src/launcher.js status</code></pre>
+    <p>确认 <code>running</code> 和 <code>socket_present</code> 都为 <code>true</code>，
+      <code>restart_required</code> 为 <code>false</code>。用 <code>url</code> 中的本机地址检查服务。
+      默认地址下运行以下命令，结果应含 <code>"ok":true</code>。</p>
+    <pre tabindex="0"><code>curl -fsS http://127.0.0.1:8787/healthz</code></pre>
+    <p>如果 <code>lan_proxy_running</code> 为 <code>true</code>，手机可使用 <code>lan_proxy_host</code>
+      和 <code>lan_proxy_port</code> 对应的地址。<a href="#login">直接配对</a>，避免重复占用端口。</p>
+  </section>
 
-  <section id="prepare"><h2>准备工作 <a href="#toc">返回目录 ↑</a></h2><ol><li>确认电脑和手机在同一个可信局域网。</li><li>启动插件并生成配置：<pre><code>node src/launcher.js setup
-node src/launcher.js status
-node src/launcher.js token</code></pre></li><li>确认 Bridge 正常监听：<pre><code>curl -fsS http://127.0.0.1:8787/healthz</code></pre>返回 JSON 且 <code>ok:true</code>。</li><li>找出电脑的 LAN IPv4 地址，例如 <code>192.168.1.20</code>。Linux 可用 <code>ip addr</code> 或桌面网络设置查看。</li></ol><p class="note">不要把 <code>127.0.0.1</code> 填到手机浏览器里；它在手机上指的是手机自身。</p></section>
+  <section id="command">
+    <h2>2. 启动临时转发</h2>
+    <p>用 <code>ip -4 addr</code> 或电脑的网络设置查找与手机同网的 IPv4 地址。
+      把下文的 <code>192.168.1.20</code> 都换成这个地址。若 Bridge 使用自定义端口，也要替换 <code>8787</code>。</p>
+    <dl id="model" class="route">
+      <div><dt>手机打开</dt><dd><code>http://192.168.1.20:18787</code></dd></div>
+      <div><dt>socat 转发到</dt><dd><code>127.0.0.1:8787</code></dd></div>
+      <div><dt>Bridge 通过本机套接字访问</dt><dd>Herdr</dd></div>
+    </dl>
+    <p>先在电脑防火墙上限制来源，只允许可信网段访问 <code>18787/tcp</code>。
+      socat 不执行内置代理的 <code>lanProxyAllowedCidrs</code> 规则。不要绑定到 <code>0.0.0.0</code>，也不要把端口映射到公网。</p>
+    <p>在第一个终端运行下面的命令，保持终端打开。长命令可以左右滑动查看。</p>
+    <pre tabindex="0"><code>socat TCP-LISTEN:18787,bind=192.168.1.20,reuseaddr,fork TCP:127.0.0.1:8787</code></pre>
+    <p><code>bind</code> 只监听指定的网卡地址。<code>reuseaddr</code> 允许重启时复用地址，
+      <code>fork</code> 为每个连接单独创建处理进程。</p>
+    <p>在项目目录打开第二个终端，检查转发地址。确认结果含 <code>"ok":true</code> 后再用手机访问。</p>
+    <pre tabindex="0"><code>curl -fsS http://192.168.1.20:18787/healthz</code></pre>
+    <a class="back" href="#toc">返回目录 ↑</a>
+  </section>
 
-  <section id="command"><h2>运行 socat <a href="#toc">返回目录 ↑</a></h2><p>在电脑上执行（把地址替换成电脑自己的 LAN 地址）：</p><pre><code>socat TCP-LISTEN:18787,bind=192.168.1.20,reuseaddr,fork TCP:127.0.0.1:8787</code></pre><table><thead><tr><th>参数</th><th>含义</th></tr></thead><tbody><tr><td><code>TCP-LISTEN:18787</code></td><td>在电脑的 18787 端口监听手机连接。</td></tr><tr><td><code>bind=192.168.1.20</code></td><td>只绑定这块 LAN 网卡，不监听所有接口。</td></tr><tr><td><code>reuseaddr</code></td><td>允许快速重启时复用端口。</td></tr><tr><td><code>fork</code></td><td>每个手机连接派生一个处理进程。</td></tr><tr><td><code>TCP:127.0.0.1:8787</code></td><td>把流量送到本机 Bridge。</td></tr></tbody></table><div class="ok"><strong>验证端口：</strong>先在电脑执行 <code>curl http://192.168.1.20:18787/healthz</code>，再在手机浏览器打开 <code>http://192.168.1.20:18787</code>。</div></section>
+  <section id="login">
+    <h2>3. 在手机上配对</h2>
+    <p>在手机浏览器打开电脑的局域网地址，例如 <code>http://192.168.1.20:18787</code>。
+      手机上输入 <code>127.0.0.1</code> 会连到手机自己。</p>
+    <p>看到登录页后，在电脑的项目目录生成一次性配对码。</p>
+    <pre tabindex="0"><code>node src/launcher.js pair</code></pre>
+    <p>手机选择“配对码登录”，输入 8 位数字，点“连接 Herdr”。配对码 5 分钟内有效，只能使用一次。
+      生成新码会让旧码失效。不要把配对码或长期访问令牌放进网址、截图或日志。</p>
+    <p>配对后可以查看任务、回复和控制当前 Herdr 会话。发送前核对任务名和工作区。
+      “高级诊断”仅向所有者开放，普通配对登录看不到这个入口。</p>
+  </section>
 
-  <section id="login"><h2>手机端登录和使用 <a href="#toc">返回目录 ↑</a></h2><ol><li>打开 <code>http://192.168.1.20:18787</code>。</li><li>输入 <code>node src/launcher.js token</code> 打印出的 Bridge token。</li><li>登录成功后即可查看状态、最近输出、聚焦窗格、发送任务和交互输入。</li><li>使用“开启提醒”需要浏览器支持 Web Push；普通局域网 HTTP 通常无法启用推送，这是浏览器安全策略，不是 <code>socat</code> 故障。</li></ol><p>登录后浏览器用 Cookie 保存会话；写操作还会附带 CSRF token。<code>socat</code> 只转发字节流，不会绕过这些认证检查。</p></section>
+  <section id="security">
+    <h2>4. 结束使用</h2>
+    <p>先保存手机上未发送的草稿，再点“⋯ → 退出登录”并关闭页面。
+      如果本次启动了 socat，在运行它的电脑终端按 <kbd>Ctrl+C</kbd>，撤销为本次转发临时放行的防火墙规则。
+      保留原来运行的 Bridge、内置代理和 Herdr。</p>
+    <a class="back" href="#toc">返回目录 ↑</a>
+  </section>
 
-  <section id="security"><h2>安全边界 <a href="#toc">返回目录 ↑</a></h2><div class="warn"><strong>这是 HTTP 明文转发。</strong>同一网络中具备抓包能力的人可能看到请求内容；不要在公共 Wi‑Fi、酒店网络或不受信任的办公网使用。</div><ul><li>仅绑定电脑的 LAN IP，不要用 <code>0.0.0.0</code>。</li><li>开启主机防火墙，仅允许可信网段访问 18787。</li><li>用完后在运行 <code>socat</code> 的终端按 <code>Ctrl+C</code> 停止。</li><li>不要把 18787 端口做路由器端口映射或暴露到公网。</li><li><code>socat</code> 是外部透明转发，不会执行 Bridge 的内置 CIDR ACL；使用它时必须在 socat 所在主机的防火墙或受信反向代理中重复限制来源。</li><li>内置 Node proxy 可配置 <code>lanProxyAllowedCidrs</code>（省略表示关闭 ACL），拒绝连接会直接关闭 TCP，不会返回 HTTP 403。</li><li>Bridge 默认以令牌桶限制 API（120 次/分钟、突发 30），登录另有每来源 5 次/分钟限制；超限返回 <code>429</code> 和 <code>Retry-After</code>。</li><li>请求体默认必须在 10 秒内完成（最大可配置 60 秒）；超时返回 <code>408 request_body_timeout</code>。</li><li>需要手机通知时，可使用仅绑定 LAN/VPN 地址的 HTTPS 反向代理，并在 <code>bridge.json</code> 配置准确的 <code>allowedOrigin</code> 与 <code>cookieSecure:true</code>。修改 ACL、限流或超时后要先停止旧 Bridge，再重新执行 launcher。</li></ul></section>
+  <section id="trouble">
+    <h2>常见问题</h2>
+    <dl class="help">
+      <dt>电脑访问正常，手机打不开</dt>
+      <dd>核对网卡、端口、防火墙和无线网络的客户端隔离设置。如果手机启用了 VPN，检查是否允许访问局域网。</dd>
+      <dt>页面能打开，任务列表不可用</dt>
+      <dd><code>/healthz</code> 只验证 Bridge 是否响应。确认 Herdr 会话正在运行，
+        <code>status</code> 中的 <code>socket_path</code> 指向对应的套接字。<code>socket_present</code> 只表示路径存在。</dd>
+      <dt>启动器提示“Bridge 配置不匹配”</dt>
+      <dd>先核对启动参数和配置目录。如果配置确实改过，按<a href="../README.zh-CN.md">中文说明</a>处理。
+        重启 Bridge 会使现有登录和配对码失效。</dd>
+      <dt>配对码无效或已过期</dt>
+      <dd>确认电脑和手机连接同一实例，再运行 <code>node src/launcher.js pair</code>。配对码累计输错 5 次会失效。</dd>
+      <dt>请求过多或超时</dt>
+      <dd>遇到 <code>429</code> 时，等候 <code>Retry-After</code> 指定的时间再试。
+        登录按来源限流，每分钟补充 5 次尝试机会。已登录的接口默认每分钟补充 120 次，最多可连续使用 30 次。
+        遇到 <code>408 request_body_timeout</code> 时检查网络。请求体默认需要在 10 秒内传完。</dd>
+      <dt>登录时提示“来源未被允许”</dt>
+      <dd>如果 <code>bridge.json</code> 显式配置了 <code>allowedOrigin</code>，请核对协议、主机和端口。
+        示例来源为 <code>http://192.168.1.20:18787</code>，末尾不加斜杠或路径。若只允许 HTTPS，请使用对应的 HTTPS 地址。</dd>
+      <dt>手机无法开启提醒</dt>
+      <dd>普通局域网 HTTP 不支持 Web Push。使用 HTTPS 反向代理时，需让手机信任证书，
+        设置准确的 <code>allowedOrigin</code>，并将 <code>cookieSecure</code> 设为 <code>true</code>。</dd>
+    </dl>
+    <a class="back" href="#toc">返回目录 ↑</a>
+  </section>
 
-  <section id="trouble"><h2>排错清单 <a href="#toc">返回目录 ↑</a></h2><table><thead><tr><th>现象</th><th>优先检查</th></tr></thead><tbody><tr><td>手机无法打开页面</td><td>电脑 LAN IP 是否正确；<code>socat</code> 是否仍在运行；防火墙是否放行 18787；两台设备是否在同一网段。</td></tr><tr><td>电脑 curl 成功，手机失败</td><td>是否绑定到了错误网卡；路由器是否启用了客户端隔离（AP isolation）。</td></tr><tr><td>页面能开但显示 Herdr 不可用</td><td>执行 <code>node src/launcher.js status</code>，确认 <code>socket_present:true</code>，并检查 Herdr 会话是否在运行。</td></tr><tr><td>登录失败</td><td>重新执行 <code>node src/launcher.js token</code>；确认访问的是当前配置对应的 Bridge。</td></tr><tr><td>提醒无法开启</td><td>这是 HTTP 环境，改用 HTTPS 反向代理；控制功能仍可继续使用。</td></tr></tbody></table></section>
-
-  <section id="refs"><h2>项目依据 <a href="#toc">返回目录 ↑</a></h2><p class="refs">本文对应项目实现：Bridge 默认监听与配置见 <a href="../src/config.js">src/config.js</a>；HTTP 服务和鉴权路由见 <a href="../src/server.js">src/server.js</a>；Unix socket 的 NDJSON 客户端见 <a href="../src/herdr-client.js">src/herdr-client.js</a>；完整安装与 <code>socat</code> 示例见 <a href="../README.md">README.md</a>。</p><div class="takeaway"><strong>记忆法：</strong><code>socat</code> 只解决“手机如何到达电脑上的 HTTP 端口”；token/会话解决“谁能使用”；Bridge 再用 Unix socket 解决“如何到达 Herdr”。</div></section>
-
-  <footer>Herdr Mobile Bridge · 局域网临时连接说明 · UTF‑8 HTML，可直接用浏览器打开</footer>
+  <footer id="refs">
+    <a href="../README.zh-CN.md">安装与配置</a> · <a href="Caddyfile.lan.example">Caddy 示例</a> ·
+    <a href="../src/launcher.js">启动器</a> · <a href="../src/server.js">HTTP 服务</a> ·
+    <a href="../src/herdr-client.js">Herdr 客户端</a>
+  </footer>
 </main>
 </body>
 </html>
