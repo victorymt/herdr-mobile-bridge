@@ -73,10 +73,14 @@ export function setupDrawerSwipe(drawer, open) {
   let start;
   document.addEventListener('touchstart', (event) => {
     start = null;
-    if (event.touches.length !== 1 || event.target.closest?.('input, textarea, select, [contenteditable], #conversation-messages :is(pre, .md-scroll)')) return;
+    if (event.touches.length !== 1 || event.target.closest?.('input, textarea, select, [contenteditable]')) return;
     const touch = event.touches[0];
     const opening = !drawer.open;
-    if (opening && (touch.clientX > 32 || document.querySelector('dialog[open]'))) return;
+    if (opening) {
+      if (touch.clientX > 32 || document.querySelector('dialog[open]')) return;
+      const region = event.target.closest?.('#conversation-messages :is(pre, .md-scroll)');
+      if (region && region.scrollWidth > region.clientWidth) return;
+    }
     start = { x: touch.clientX, y: touch.clientY, opening };
   }, { passive: true });
   document.addEventListener('touchcancel', () => { start = null; }, { passive: true });

@@ -99,6 +99,36 @@ test('a table with extra columns keeps every original cell and does not affect t
   assert.equal(container.querySelector('strong').textContent, '下方内容');
 });
 
+test('table sizing counts full-width spaces as content and ignores blank trailing rows', (t) => {
+  const extra = '|功耗|状态|\n|-|-|\n　|一|二|';
+  const container = render(t,
+    { role: 'assistant', text: '　|功耗|状态\n-|-|-\n一|二|三' },
+    { role: 'assistant', text: extra },
+    { role: 'assistant', text: ['x|'.repeat(600), '-|'.repeat(600), '  '].join('\n') },
+  );
+  const [normal, overflow, header] = container.children;
+  assert.deepEqual([...normal.querySelectorAll('td')].map((cell) => cell.textContent), ['一', '二', '三']);
+  assert.equal(overflow.querySelector('pre').textContent, extra);
+  assert.equal(header.querySelectorAll('th').length, 600);
+  assert.equal(header.querySelector('td'), null);
+});
+
+test('pipes in long logs leave tables, task marks, strikethrough and bare links intact', (t) => {
+  const log = ['x|'.repeat(21), ...Array(390).fill('INFO ok')].join('\n');
+  const prose = ['a | b', '--- | ---', '1 | 2', '', '- [x] ~~旧版~~ https://example.org/'].join('\n');
+  const container = render(t,
+    { role: 'assistant', text: `${prose}\n\n\`\`\`text\n${log}\n\`\`\`` },
+    { role: 'assistant', text: `${log}\n\n${prose}` },
+  );
+  for (const article of container.children) {
+    assert.equal(article.querySelectorAll('table td').length, 2);
+    assert.ok(article.querySelector('.md-check.done'));
+    assert.equal(article.querySelector('del').textContent, '旧版');
+    assert.equal(article.querySelector('a').href, 'https://example.org/');
+    assert.ok(article.textContent.includes(log));
+  }
+});
+
 test('only explicit web links are navigable and Markdown images never load', (t) => {
   const text = [
     '[**报告**](https://example.org/report?x=1&amp;y=2 "测试记录") 和 <http://example.org/>',
@@ -144,6 +174,29 @@ test('code language labels and colors stay separate from the copied code', (t) =
   assert.equal(diff.querySelector('.tok-delete').textContent, '-移除');
 });
 
+test('a reply can exhaust highlighting without losing code, copy actions or surrounding Markdown', (t) => {
+  const blocks = Array.from({ length: 9 }, (_, i) =>
+    JSON.stringify(Array.from({ length: 64 }, (_, j) => ({ id: 64 * i + j, ok: true }))));
+  const text = ['## 结果', ...blocks.map((source) => `\`\`\`json\n${source}\n\`\`\``), '**完成**'].join('\n\n');
+  assert.ok(text.length < 16 * 1024);
+  const container = render(t);
+  const copies = [];
+  renderConversation(container, { messages: [
+    { role: 'assistant', text },
+    { role: 'assistant', text: '```js\nconst answer = 42;\n```' },
+  ] }, (code) => copies.push(code.textContent));
+  const [first, next] = container.children;
+  assert.equal(first.querySelector('h2').textContent, '结果');
+  assert.equal(first.querySelector('strong').textContent, '完成');
+  assert.equal(first.querySelectorAll('pre code').length, blocks.length);
+  assert.ok(first.querySelector('pre code .tok-number'));
+  assert.equal([...first.querySelectorAll('pre code')].at(-1).childElementCount, 0);
+  assert.ok(first.querySelectorAll('pre code span').length <= 2048);
+  for (const button of first.querySelectorAll('.md-code button')) button.click();
+  assert.deepEqual(copies, blocks);
+  assert.equal(next.querySelector('.tok-keyword').textContent, 'const');
+});
+
 test('fenced blocks preserve indentation, delimiters, empty lines and long code verbatim', (t) => {
   const code = ['\t**as written**', '', '```', '~~~', '─'.repeat(180), '````not a closing fence', ''];
   const text = ['说明', '````markdown', ...code, '`````', '中间', '~~~js', 'let x = `原文`;', '~~~', '结束'].join('\r\n');
@@ -181,10 +234,15 @@ test('structured rendering falls back per reply for deeply nested, dense or defi
 });
 
 test('very wide, sparse input cannot expand into thousands of padded cells', (t) => {
-  const text = 'x|'.repeat(100) + '\n' + '---|'.repeat(100) + '\n' + 'a|b\n'.repeat(100);
+  const sparse = ['x|'.repeat(100), '---|'.repeat(100), ...Array(100).fill('a|b')].join('\n');
+  const text = `## 结果\n\n${sparse}\n\n|a|b|\n|-|-|\n|1|2|\n\n- [x] **正常**`;
   const container = render(t, { role: 'assistant', text });
-  assert.equal(container.querySelector('table'), null);
-  assert.equal(container.textContent.trimEnd(), text.trimEnd());
+  assert.equal(container.querySelector('h2').textContent, '结果');
+  assert.equal(container.querySelector('pre[aria-label="表格原文"]').textContent, sparse);
+  assert.equal(container.querySelectorAll('table').length, 1);
+  assert.equal(container.querySelectorAll('td').length, 2);
+  assert.ok(container.querySelector('.md-check.done'));
+  assert.equal(container.querySelector('strong').textContent, '正常');
 });
 
 test('a new snapshot drops stale messages and ignores unexpected roles and empty text', (t) => {

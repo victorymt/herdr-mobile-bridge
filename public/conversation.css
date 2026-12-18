@@ -96,6 +96,7 @@
     linear-gradient(to right, var(--line), transparent) left / 12px 100% no-repeat scroll,
     linear-gradient(to left, var(--line), transparent) right / 12px 100% no-repeat scroll;
 }
+.md-scroll.md-fits { touch-action: pan-y pinch-zoom; }
 :not(.md-code) > .md-scroll, .md-code {
   background-color: var(--code-bg);
   border: 1px solid var(--line);

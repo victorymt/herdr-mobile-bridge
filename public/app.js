@@ -1,7 +1,7 @@
 import { parseDeepLink } from './deep-link.js';
-import { ansiToText, renderAnsi } from './ansi.js?v=39';
-import { renderConversation } from './conversation.js?v=39';
-import { setupDrawerSwipe, setupPanels, setupTheme, setupViewport } from './shell.js?v=39';
+import { ansiToText, renderAnsi } from './ansi.js?v=40';
+import { renderConversation } from './conversation.js?v=40';
+import { setupDrawerSwipe, setupPanels, setupTheme, setupViewport } from './shell.js?v=40';
 
 const $ = (id) => document.getElementById(id);
 const OUTPUT_VIEW_KEY = 'herdr-mobile-bridge:output-view';
@@ -732,6 +732,7 @@ function renderOutput(target = selectedTask()) {
     renderedMessages = signature;
     if (conversation) {
       renderConversation(messages, conversation, copyOutput);
+      updateScrollGestures();
       announce(`已加载 ${conversation.messages.length} 条 Codex 消息`);
     } else messages.replaceChildren();
   }
@@ -1704,17 +1705,27 @@ function scrollToLatest() {
   scroller.scrollTop = scroller.scrollHeight;
 }
 
+// Browsers decide which gestures to handle before touchstart. Leave horizontal
+// swipes to the drawer when the whole table or code block already fits.
+function updateScrollGestures() {
+  for (const region of document.querySelectorAll('#conversation-messages .md-scroll')) {
+    region.classList.toggle('md-fits', region.scrollWidth <= region.clientWidth);
+  }
+}
+
 function setupOutputScrolling() {
   const scroller = $('output-scroll');
+  document.fonts?.addEventListener('loadingdone', updateScrollGestures);
   // A keyboard or composer resize can dispatch a scroll before ResizeObserver.
   let size;
   if (window.ResizeObserver) {
     const observer = new ResizeObserver(() => {
+      if (size?.width !== scroller.clientWidth) updateScrollGestures();
       size = { width: scroller.clientWidth, height: scroller.clientHeight };
       if (!model.outputPaused && size.height) scrollToLatest();
     });
     observer.observe(scroller);
-  }
+  } else window.addEventListener('resize', updateScrollGestures);
   scroller.addEventListener('scroll', () => {
     if (size && (size.width !== scroller.clientWidth || size.height !== scroller.clientHeight)) return;
     if ((!model.output && !model.conversation) || model.outputPaused || !model.authenticated) return;

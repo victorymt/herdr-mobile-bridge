@@ -103,14 +103,6 @@ test('an edge swipe opens the drawer and a reverse swipe closes it without inter
   swipe(document.body, 12, 24);
   swipe(document.body, 12, 105, 180);
   swipe(document.querySelector('textarea'), 12, 180);
-  const messages = document.createElement('div');
-  messages.id = 'conversation-messages';
-  messages.innerHTML = '<pre><code>long code</code></pre>';
-  document.body.append(messages);
-  swipe(messages.querySelector('code'), 12, 180);
-  messages.innerHTML = '<div class="md-scroll"><table><tr><td>宽表格</td></tr></table></div>';
-  swipe(messages.querySelector('td'), 12, 180);
-  swipe(messages.querySelector('.md-scroll'), 12, 180);
   assert.equal(drawer.open, false);
   swipe(document.body, 12, 180);
   assert.equal(drawer.open, true);
@@ -124,6 +116,36 @@ test('an edge swipe opens the drawer and a reverse swipe closes it without inter
   assert.equal(options.open, true);
   assert.equal(drawer.open, false);
 });
+
+for (const [kind, markup, child] of [
+  ['code', '<pre><code><span>const answer = 42;</span></code></pre>', 'span'],
+  ['table', '<div class="md-scroll"><table><tr><td>结果</td></tr></table></div>', 'td'],
+]) {
+  test(`edge swipes on ${kind} only yield to content that overflows horizontally`, (t) => {
+    const { document, drawer, swipe } = panelsPage(t);
+    const messages = document.createElement('div');
+    messages.id = 'conversation-messages';
+    messages.innerHTML = markup;
+    document.body.append(messages);
+    const region = messages.firstElementChild;
+    // Simulate the same block before and after the viewport grows to fit it.
+    let width = 300;
+    Object.defineProperties(region, {
+      clientWidth: { get: () => width },
+      scrollWidth: { value: 500 },
+    });
+    for (const target of [region, region.querySelector(child)]) {
+      width = 300;
+      swipe(target, 12, 180);
+      assert.equal(drawer.open, false, 'wide content retains horizontal gestures');
+      width = 500;
+      swipe(target, 12, 180);
+      assert.equal(drawer.open, true, 'content that fits allows the drawer to open');
+      swipe(drawer, 200, 20);
+      assert.equal(drawer.open, false);
+    }
+  });
+}
 
 test('a cancelled gesture or multiple fingers cannot leave a swipe pending', (t) => {
   const { document, drawer } = panelsPage(t);

@@ -4,11 +4,11 @@ import { JSDOM } from 'jsdom';
 
 import { colorCode } from '../public/code-color.js';
 
-function render(t, language, text) {
+function render(t, language, text, maxTokens) {
   const dom = new JSDOM('<pre><code></code></pre>');
   t.after(() => dom.window.close());
   const code = dom.window.document.querySelector('code');
-  colorCode(code, text, language);
+  colorCode(code, text, language, maxTokens);
   assert.equal(code.textContent, text);
   return code;
 }
@@ -38,6 +38,28 @@ test('Python, JSON and shell code use their own comment and literal rules', (t) 
   const shell = render(t, 'bash', '$ pnpm test\nprintf "%s" "$#"  # print count');
   assert.match(shell.querySelector('.tok-function').textContent, /pnpm/);
   assert.equal(shell.querySelector('.tok-comment').textContent, '# print count');
+});
+
+test('shell command separators and comment boundaries retain their original text and color', (t) => {
+  const text = '# 首行\r\n  $ curl https://host/#anchor|sort && grep "$#" ;cat|echo ok\t# 注释\n'
+    + 'a;b|c&d\nprintf "%s" foo#bar # 最后';
+  const code = render(t, 'sh', text);
+  const tokens = (kind) => [...code.querySelectorAll(`.tok-${kind}`)].map((el) => el.textContent);
+  assert.deepEqual(tokens('comment'), ['# 首行', '# 注释', '# 最后']);
+  assert.deepEqual(tokens('function'), ['  $ curl', 'sort', ' grep', 'cat', 'a', 'b', 'c', 'd']);
+  assert.deepEqual(tokens('keyword'), ['echo', 'printf']);
+  assert.deepEqual(tokens('string'), ['"$#"', '"%s"']);
+});
+
+test('a caller can reduce the span budget but cannot exceed the per-block maximum', (t) => {
+  const text = 'const count = 42';
+  assert.equal(render(t, 'js', text, 2).childElementCount, 2);
+  assert.equal(render(t, 'json', '1 '.repeat(256), 300).childElementCount, 256);
+  for (const [source, limit] of [[text, 0], [text, 1], ['1 '.repeat(257), 300]]) {
+    const code = { ownerDocument: { createElement: () => assert.fail('unexpected span allocation') } };
+    colorCode(code, source, 'js', limit);
+    assert.equal(code.textContent, source);
+  }
 });
 
 test('diff metadata is separate from changed lines, including empty lines and CRLF', (t) => {

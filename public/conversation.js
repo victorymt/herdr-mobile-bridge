@@ -1,10 +1,40 @@
-import { lexer, Tokenizer } from './marked.js?v=39';
-import { colorCode } from './code-color.js?v=39';
+import { lexer, Tokenizer } from './marked.js?v=40';
+import { colorCode } from './code-color.js?v=40';
 
-// Chinese prose often omits the space after a bold label ending in a
-// punctuation mark (e.g. **状态：**正常). Use Marked's mask so asterisks
-// inside code, links and escapes cannot close the label.
+function cellCount(line, tableContent) {
+  // Mask escaped pipes and paired backslashes. Only discard outer cells
+  // Marked considers blank (a full-width space is content).
+  const cells = line.replace(/\\./g, 'x').split('|');
+  if (!tableContent.test(cells[0])) cells.shift();
+  if (cells.length && !tableContent.test(cells.at(-1))) cells.pop();
+  return cells.length;
+}
+
 class ReplyTokenizer extends Tokenizer {
+  // Marked pads every row to the header width and drops extra cells. Check
+  // only actual table candidates, before it allocates and queues those cells.
+  remainingCells = 1024;
+
+  table(src) {
+    const { tableHeader, tableDelimiter, tableAlignChars, tableRowBlankLine, tableContent } = this.rules.other;
+    const header = tableHeader.exec(src);
+    if (!header || !tableDelimiter.test(header[2])) return;
+    const columns = header[2].replace(tableAlignChars, '').split('|').length;
+    if (cellCount(header[1], tableContent) !== columns) return;
+    const match = this.rules.block.table.exec(src);
+    if (!match) return;
+    const rows = tableContent.test(match[3] ?? '') ? match[3].replace(tableRowBlankLine, '').split('\n') : [];
+    const cells = columns * (1 + rows.length);
+    if (cells > this.remainingCells || rows.some((row) => cellCount(row, tableContent) > columns)) {
+      return { type: 'rawTable', raw: match[0].replace(/\n+$/, '') };
+    }
+    this.remainingCells -= cells;
+    return super.table(src);
+  }
+
+  // Chinese prose often omits the space after a bold label ending in a
+  // punctuation mark (e.g. **状态：**正常). Use Marked's mask so asterisks
+  // inside code, links and escapes cannot close the label.
   emStrong(src, masked, previous = '') {
     if (src.startsWith('**') && previous !== '*') {
       const match = /^\*\*[^\s*](?:[^*\n]*[^\s*])?\*\*(?!\*)/.exec(masked.slice(-src.length));
@@ -60,16 +90,7 @@ function region(parent, tag, label) {
   return node;
 }
 
-// GFM discards extra cells. This can hide part of a command containing
-// an unescaped pipe, so prefer the source table when a row is too wide.
-function hasExtraCells({ raw, header }) {
-  return raw.split('\n').slice(2).some((line) => {
-    const row = line.replace(/\\./g, 'x').trim().replace(/^\||\|$/g, '');
-    return row.split('|').length > header.length;
-  });
-}
-
-function codeBlock(parent, { lang, text }, onCopyCode) {
+function codeBlock(parent, { lang, text }, onCopyCode, highlights) {
   // Marked keeps the fence separator when the final line itself is blank.
   // Copy the same line breaks as a block with its two fence lines removed.
   if (lang !== undefined && text.endsWith('\n')) text = text.slice(0, -1);
@@ -78,7 +99,7 @@ function codeBlock(parent, { lang, text }, onCopyCode) {
   const bar = child(block, 'div', 'md-code-bar');
   child(bar, 'span').textContent = language || '代码';
   const code = child(region(block, 'pre', '代码'), 'code');
-  colorCode(code, text, language);
+  colorCode(code, text, language, highlights);
   if (onCopyCode && text) {
     const button = child(bar, 'button', 'text-button');
     button.type = 'button';
@@ -90,11 +111,9 @@ function codeBlock(parent, { lang, text }, onCopyCode) {
 }
 
 function renderReply(article, text, onCopyCode) {
-  // Bound nesting and DOM work per reply. GFM tables pad short rows to the
-  // header width, so guard against very wide, sparse input before lexing it.
+  // Optional color spans must never exhaust the budget for Markdown structure.
   let remaining = 2048;
-  const lines = text.split('\n');
-  const gfm = !lines.some((line) => (line.split('|').length - 1) * lines.length > 8192);
+  let highlights = 2048;
 
   function render(parent, tokens, depth = 0) {
     if (depth > 12) throw new RangeError('Markdown depth');
@@ -107,16 +126,18 @@ function renderReply(article, text, onCopyCode) {
           else parent.append(decodeText(token.text));
           break;
         case 'paragraph': case 'heading': case 'blockquote': case 'strong': case 'em': case 'del': {
-          const tag = token.type === 'heading' ? `h${token.depth}` : token.type === 'paragraph' ? 'p' : token.type;
+          let tag = token.type;
+          if (tag === 'heading') tag = `h${token.depth}`;
+          else if (tag === 'paragraph') tag = 'p';
           render(child(parent, tag), token.tokens, depth + 1);
           break;
         }
         case 'br': case 'hr': child(parent, token.type); break;
         case 'codespan': child(parent, 'code').textContent = token.text; break;
         case 'code':
-          // Count the toolbar, nested code elements and highlight spans too.
-          remaining -= 5 + codeBlock(parent, token, onCopyCode);
+          remaining -= 5; // Toolbar, language, button, pre and code.
           if (remaining < 0) throw new RangeError('Markdown code size');
+          highlights -= codeBlock(parent, token, onCopyCode, highlights);
           break;
         case 'list': {
           const list = child(parent, token.ordered ? 'ol' : 'ul');
@@ -133,11 +154,10 @@ function renderReply(article, text, onCopyCode) {
           }
           break;
         }
+        case 'rawTable':
+          region(parent, 'pre', '表格原文').textContent = token.raw;
+          break;
         case 'table': {
-          if (hasExtraCells(token)) {
-            region(parent, 'pre', '表格原文').textContent = token.raw;
-            break;
-          }
           const table = child(region(parent, 'div', '表格'), 'table');
           const head = child(table, 'thead');
           const body = child(table, 'tbody');
@@ -145,7 +165,6 @@ function renderReply(article, text, onCopyCode) {
             const header = row === token.header;
             const tr = child(header ? head : body, 'tr');
             for (const cell of row) {
-              if (--remaining < 0) throw new RangeError('Markdown table size');
               const td = child(tr, header ? 'th' : 'td');
               if (header) td.scope = 'col';
               if (cell.align) td.dataset.align = cell.align;
@@ -179,7 +198,7 @@ function renderReply(article, text, onCopyCode) {
   }
 
   try {
-    render(article, lexer(text, { gfm, tokenizer: new ReplyTokenizer() }));
+    render(article, lexer(text, { gfm: true, tokenizer: new ReplyTokenizer() }));
     if (!article.hasChildNodes()) child(article, 'p').textContent = text;
   } catch {
     // A malformed or unusually large reply must not break the other turns.

@@ -685,6 +685,41 @@ test('Codex messages preserve formatting, selection and clipboard text without c
   assert.equal(ui.cache(), undefined);
 });
 
+test('Markdown touch actions track available width after rendering, rotation and font changes', async (t) => {
+  let resize;
+  const ui = await codexPage(t, { beforeBoot(window) {
+    window.ResizeObserver = class {
+      constructor(callback) { resize = callback; }
+      observe() {}
+    };
+    window.document.fonts = new window.EventTarget();
+  } });
+  const next = ui.hold(codexPath);
+  ui.fire(3000);
+  next.respond(codexOutput('|键|值|\n|-|-|\n|A|1|\n\n```js\nconst value = 1;\n```'));
+  await tick();
+  const regions = [...ui.$('conversation-messages').querySelectorAll('.md-scroll')];
+  const fits = () => regions.map((region) => region.classList.contains('md-fits'));
+  assert.deepEqual(fits(), [true, true]);
+  let width = 320;
+  let codeWidth = 420;
+  Object.defineProperty(ui.$('output-scroll'), 'clientWidth', { get: () => width });
+  for (const region of regions) {
+    Object.defineProperties(region, {
+      clientWidth: { get: () => width },
+      scrollWidth: { get: () => Math.max(width, region.matches('pre') ? codeWidth : 220) },
+    });
+  }
+  resize();
+  assert.deepEqual(fits(), [true, false]);
+  width = 640;
+  resize();
+  assert.deepEqual(fits(), [true, true]);
+  codeWidth = 660;
+  ui.window.document.fonts.dispatchEvent(new ui.window.Event('loadingdone'));
+  assert.deepEqual(fits(), [true, false]);
+});
+
 test('copying a highlighted block and copying the full Markdown transcript are independent', async (t) => {
   const copied = [];
   const ui = await codexPage(t, { beforeBoot(window) {
