@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import vm from 'node:vm';
+import { JSDOM } from 'jsdom';
 
 const SERVICE_WORKER_SOURCE = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
 
@@ -9,10 +10,21 @@ function loadServiceWorker() {
   const listeners = new Map();
   const shown = [];
   const waits = [];
+  const network = [];
+  const entries = new Map();
+  let cacheName;
   let skipWaitingCalls = 0;
   const cache = {
-    addAll: async () => {},
-    put: async () => {},
+    async addAll(paths) {
+      for (const path of paths) {
+        const url = new URL(path, self.location.origin);
+        const file = url.pathname === '/' ? '/index.html' : url.pathname;
+        assert.equal(url.origin, self.location.origin);
+        assert.ok(statSync(new URL(`../public${file}`, import.meta.url)).isFile(), path);
+        entries.set(url.href, path);
+      }
+    },
+    async put(request, response) { entries.set(request.url, response); },
   };
   const clients = {
     claim: async () => {},
@@ -35,22 +47,34 @@ function loadServiceWorker() {
     setTimeout,
     clearTimeout,
     caches: {
-      open: async () => cache,
+      async open(name) { cacheName = name; return cache; },
       keys: async () => [],
-      match: async () => undefined,
+      async match(request) { return entries.get(new URL(request.url ?? request, self.location.origin).href); },
       delete: async () => true,
     },
-    fetch: async () => ({ ok: true, clone: () => ({}) }),
+    async fetch(request) { network.push(request.url); throw new Error('offline'); },
   };
   vm.runInNewContext(SERVICE_WORKER_SOURCE, context, { filename: 'sw.js' });
-  return { listeners, shown, waits, self, get skipWaitingCalls() { return skipWaitingCalls; } };
+  async function install() {
+    const pending = [];
+    listeners.get('install')({ waitUntil(promise) { pending.push(promise); } });
+    await Promise.all(pending);
+    return cacheName;
+  }
+  function request(path, method = 'GET') {
+    let response;
+    listeners.get('fetch')({
+      request: { method, url: new URL(path, self.location.origin).href },
+      respondWith(promise) { response = promise; },
+    });
+    return response;
+  }
+  return { listeners, shown, waits, self, install, request, network, get skipWaitingCalls() { return skipWaitingCalls; } };
 }
 
 test('service worker keeps updates waiting until explicit user approval', async () => {
   const worker = loadServiceWorker();
-  const installWaits = [];
-  worker.listeners.get('install')({ waitUntil(promise) { installWaits.push(promise); } });
-  await Promise.all(installWaits);
+  await worker.install();
   assert.equal(worker.skipWaitingCalls, 0);
 
   worker.listeners.get('message')({ data: { type: 'SKIP_WAITING' } });
@@ -125,14 +149,39 @@ test('service worker notification clicks preserve same-origin attention links an
   assert.equal(navigated.at(-1), '/');
 });
 
-test('service worker shell cache includes the deep-link module and current version', () => {
-  assert.match(SERVICE_WORKER_SOURCE, /herdr-mobile-v35/);
+test('the installed shell serves the versioned page and all its modules offline', async (t) => {
+  const worker = loadServiceWorker();
+  const cacheName = await worker.install();
+  assert.match(cacheName, /^herdr-mobile-v\d+$/);
+  const version = cacheName.split('-v').at(-1);
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
-  for (const asset of ['/app.js?v=35', '/styles.css?v=35']) {
-    assert.ok(html.includes(`"${asset}"`));
-    assert.ok(SERVICE_WORKER_SOURCE.includes(`'${asset}'`));
+  const { window } = new JSDOM(html);
+  t.after(() => window.close());
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const manifest = JSON.parse(readFileSync(new URL('../public/manifest.webmanifest', import.meta.url), 'utf8'));
+  const script = window.document.querySelector('script[type="module"]').getAttribute('src');
+  const style = window.document.querySelector('link[rel="stylesheet"]').getAttribute('href');
+  const manifestPath = window.document.querySelector('link[rel="manifest"]').getAttribute('href');
+  assert.equal(script, `/app.js?v=${version}`);
+  assert.equal(style, `/styles.css?v=${version}`);
+  const imports = [...app.matchAll(/^import .*? from ['"]\.\/([^'"]+)['"]/gm)].map((match) => `/${match[1]}`);
+  assert.ok(imports.includes(`/shell.js?v=${version}`));
+  assert.ok(imports.includes(`/ansi.js?v=${version}`));
+  assert.ok(imports.some((path) => path.split('?')[0] === '/deep-link.js'));
+  const assets = [manifest.start_url, '/index.html', script, style, manifestPath, ...imports, ...manifest.icons.map((icon) => icon.src)];
+  for (const path of assets) {
+    assert.equal(await worker.request(path), path, `missing offline asset ${path}`);
   }
-  assert.match(SERVICE_WORKER_SOURCE, /['"]\/icon-192\.png['"]/);
-  assert.match(SERVICE_WORKER_SOURCE, /['"]\/deep-link\.js['"]/);
-  assert.match(SERVICE_WORKER_SOURCE, /['"]\/ansi\.js['"]/);
+  assert.deepEqual(worker.network, []);
+});
+
+test('offline notification navigation gets the shell while session and control requests bypass the worker', async () => {
+  const worker = loadServiceWorker();
+  await worker.install();
+  assert.equal(await worker.request('/?view=attention&pane=p1&status=blocked'), '/index.html');
+  for (const path of ['/api/state', '/api/stream', '/api/panes/p1/output?format=ansi', 'https://other.example.test/']) {
+    assert.equal(worker.request(path), undefined, path);
+  }
+  assert.equal(worker.request('/api/control/input', 'POST'), undefined);
+  assert.equal(worker.request('/', 'POST'), undefined);
 });

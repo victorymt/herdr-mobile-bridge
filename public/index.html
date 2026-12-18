@@ -3,48 +3,54 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-  <meta name="theme-color" content="#0c1015">
-  <meta name="description" content="Herdr 智能体移动控制台">
+  <meta name="theme-color" content="#e5ecff">
+  <meta name="description" content="Herdr 智能体移动会话">
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="stylesheet" href="/styles.css?v=35">
-  <title>Herdr · 移动控制台</title>
+  <link rel="stylesheet" href="/styles.css?v=36">
+  <title>Herdr · 移动会话</title>
 </head>
 <body>
   <svg class="icon-library" aria-hidden="true" width="0" height="0">
     <symbol id="i-brand" viewBox="0 0 24 24"><path d="M6 4v16M18 4v16M6 12h12"/></symbol>
-    <symbol id="i-overview" viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
     <symbol id="i-output" viewBox="0 0 24 24"><path d="M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM6 9l3 3-3 3m6 0h5"/></symbol>
     <symbol id="i-focus" viewBox="0 0 24 24"><path d="M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM12 17v4m-4 0h8"/></symbol>
     <symbol id="i-control" viewBox="0 0 24 24"><path d="M20 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h6m7-1 3 3-10 10-4 1 1-4z"/></symbol>
     <symbol id="i-attention" viewBox="0 0 24 24"><path d="M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-6 4zM12 7v4m0 3h.01"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 10a8.25 8.25 0 1 0-.8 6M20 4v6h-6"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><path d="M10 8h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2Zm5-4a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></symbol>
-    <symbol id="i-send" viewBox="0 0 24 24"><path d="M20 5v8a2 2 0 0 1-2 2H4m5-5-5 5 5 5"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
     <symbol id="i-more" viewBox="0 0 24 24"><path stroke-width="3.5" d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
     <symbol id="i-working" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
     <symbol id="i-done" viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></symbol>
     <symbol id="i-idle" viewBox="0 0 24 24"><path d="M9 6v12m6-12v12"/></symbol>
-    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></symbol>
     <symbol id="i-clear" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18.5 9a6.5 6.5 0 0 0-13 0c0 6-2.5 6-2.5 8h18c0-2-2.5-2-2.5-8M10 20c.9 1.4 3.1 1.4 4 0"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+    <symbol id="i-theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3v18a9 9 0 1 0 0-18" fill="currentColor"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5M9 12h12m-5-5 5 5-5 5"/></symbol>
+    <symbol id="i-keys" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M9 15.5h6"/></symbol>
   </svg>
   <section class="login-screen" id="login-screen" aria-labelledby="login-title">
     <div class="login-card">
       <div class="brand-mark" aria-hidden="true"><svg class="glyph"><use href="#i-brand"></use></svg></div>
       <p class="eyebrow">HERDR</p>
       <h1 id="login-title">连接到电脑</h1>
-      <p class="login-copy">在同一局域网内查看进度、发送指令。</p>
-      <form id="login-form" novalidate>
+      <p class="login-copy">在同一局域网内查看任务、回复消息。</p>
+      <form id="login-form" method="post" novalidate>
         <label for="login-method">登录方式</label>
         <select id="login-method"><option value="pair">配对码登录</option><option value="token">使用访问令牌</option></select>
         <div id="pairing-fields">
           <label for="pairing-code">一次性配对码</label>
-          <div class="token-field"><input id="pairing-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" pattern="[0-9]{8}" aria-describedby="pairing-help" placeholder="8 位数字" spellcheck="false"></div>
+          <div class="token-field"><input id="pairing-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" pattern="[0-9]{8}" aria-describedby="pairing-help" placeholder="8 位数字" spellcheck="false"></div>
           <p id="pairing-help" class="discovery-hint">在电脑的项目目录运行 <code>node src/launcher.js pair</code>配对码 5 分钟内有效，只能使用一次。</p>
         </div>
         <div id="token-fields" hidden><label for="token">访问令牌</label>
-        <div class="token-field"><input id="token" name="token" type="password" autocomplete="current-password" spellcheck="false" placeholder="粘贴 bridge token"><button type="button" class="reveal-button" id="reveal-token" aria-label="显示令牌">显示</button></div></div>
+        <div class="token-field"><input id="token" type="password" autocomplete="current-password" spellcheck="false" placeholder="粘贴 bridge token"><button type="button" class="reveal-button" id="reveal-token" aria-label="显示令牌">显示</button></div></div>
         <p class="form-error" id="login-error" role="alert" aria-live="polite"></p>
         <button class="primary-button full-width" type="submit" id="login-button"><span>连接 Herdr</span><span class="button-spinner" aria-hidden="true"></span></button>
       </form>
@@ -63,146 +69,138 @@
   </section>
 
   <main class="shell" id="app-shell" hidden>
-    <header class="topbar">
-      <div class="brand-line"><div class="mini-mark" aria-hidden="true"><svg class="glyph"><use href="#i-brand"></use></svg></div><h1>Herdr</h1></div>
-      <div class="top-actions"><div class="connection" role="status" aria-live="polite"><span class="dot" id="status-dot"></span><span id="connection-label">连接中</span></div><div class="notification-menu" id="notification-menu"><button class="icon-button notification-toggle" id="notification-toggle" type="button" aria-label="打开通知设置" aria-expanded="false" aria-controls="push-card" aria-haspopup="dialog"><svg class="notification-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 7h18s-3 0-3-7M10 20h4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/></svg></button><section class="push-card notification-popover" id="push-card" role="dialog" aria-labelledby="push-heading" hidden><div class="push-copy"><div class="push-symbol" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 7h18s-3 0-3-7M10 20h4" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/></svg></div><div><p class="eyebrow">NOTIFICATIONS</p><h3 id="push-heading">任务提醒</h3><p>完成或阻塞时，在手机上收到轻量提醒。</p><p class="push-hint" id="push-hint">需要 HTTPS 和浏览器通知权限；HTTP 局域网仍可正常查看和控制。</p></div></div><button class="primary-button" id="push-button" type="button">开启提醒</button></section></div><button class="ghost-button" id="logout-button" type="button">退出</button></div>
+    <header class="conversation-bar">
+      <button type="button" class="glass icon-button" id="task-toggle" data-panel="task-drawer" aria-label="切换任务">
+        <svg class="glyph" aria-hidden="true"><use href="#i-menu"></use></svg>
+        <span id="other-blocked-count" hidden></span>
+      </button>
+      <button type="button" class="glass task-title" id="pane-context" data-panel="task-drawer">
+        <strong id="agent-heading">选择任务</strong>
+        <span class="task-subtitle"><span class="dot" id="status-dot"></span><span id="agent-detail">正在连接…</span></span>
+      </button>
+      <button type="button" class="glass icon-button" id="output-tools-toggle" data-panel="options-panel" aria-label="更多操作" title="更多操作"><svg class="glyph" aria-hidden="true"><use href="#i-more"></use></svg></button>
+      <button type="button" class="glass icon-button" id="new-task-toggle" data-panel="new-task" aria-label="发送新任务给当前智能体" title="发送新任务" disabled><svg class="glyph" aria-hidden="true"><use href="#i-control"></use></svg></button>
     </header>
 
-    <section class="task-context hero-card" id="pane-context" aria-labelledby="agent-heading">
-      <div class="task-context-copy"><div class="hero-meta"><p class="eyebrow" id="pane-context-title">当前任务</p><span class="live-pill" id="live-pill"><span></span><span id="live-label">实时状态</span></span></div><h2 id="agent-heading">等待任务</h2><p id="agent-detail">正在读取 Herdr 会话…</p><p class="desktop-focus">电脑显示：<span id="desktop-focus">正在同步</span></p></div>
-      <div class="context-controls"><label for="context-pane">切换任务<svg class="glyph" aria-hidden="true"><use href="#i-down"></use></svg></label><select id="context-pane" aria-describedby="context-hint"><option value="">选择任务</option></select><p id="context-hint">输出和回复会使用这里选择的任务。</p></div>
-      <div class="context-sync"><span class="sync-detail" id="sync-detail" role="status" aria-live="polite">正在同步</span><time class="sr-only" id="updated-at" datetime="" aria-hidden="true">正在同步</time></div>
-    </section>
-
-    <button type="button" class="icon-button" id="output-tools-toggle" aria-label="输出工具和视图" title="输出工具和视图" aria-expanded="false" aria-controls="output-view attention-view"><svg class="glyph" aria-hidden="true"><use href="#i-more"></use></svg></button>
-    <div class="dashboard-grid">
-      <div class="main-column">
-      <nav class="tabs" aria-label="控制台视图" role="tablist"><button class="tab is-active" id="tab-overview" role="tab" aria-selected="true" aria-controls="overview-view" data-view="overview">总览</button><button class="tab" id="tab-output" role="tab" aria-selected="false" aria-controls="output-view" data-view="output">最近输出</button><button class="tab" id="tab-focus" role="tab" aria-selected="false" aria-controls="focus-view" data-view="focus">电脑显示</button><button class="tab" id="tab-control" role="tab" aria-selected="false" aria-controls="control-view" data-view="control">回复与任务</button><button class="tab attention-tab" id="tab-attention" role="tab" aria-selected="false" aria-controls="attention-view" data-view="attention" hidden><span>待处理</span><span class="attention-tab-badge" id="attention-tab-badge" aria-label="有新的待处理通知">!</span></button></nav>
-
-    <section class="view is-hidden attention-view" id="attention-view" role="tabpanel" aria-labelledby="tab-attention" hidden>
-      <div class="section-heading"><div><p class="eyebrow">ACTION PANEL</p><h3 id="attention-heading" tabindex="-1">需要回复</h3></div><div class="attention-heading-actions"><button class="text-button" id="attention-back" type="button">返回总览</button><button class="text-button" id="attention-dismiss" type="button">收起</button><span class="attention-status" id="attention-status" data-status="unknown">—</span></div></div>
-      <div class="attention-summary" id="attention-summary" aria-live="polite">
-        <div class="attention-summary-icon" aria-hidden="true">!</div>
-        <div class="attention-summary-copy"><strong id="attention-agent">Herdr 会话</strong><p id="attention-detail">从通知打开的目标会显示在这里。</p></div>
-      </div>
-      <dl class="attention-meta" id="attention-meta"><div><dt>任务</dt><dd id="attention-pane">—</dd></div><div><dt>工作区</dt><dd id="attention-workspace">—</dd></div></dl>
-      <div class="attention-output-block" id="attention-output-block">
-        <div class="section-heading console-heading"><h4><svg class="glyph" aria-hidden="true"><use href="#i-output"></use></svg>最近输出</h4><div class="heading-actions"><button class="text-button" id="attention-output-refresh" type="button" aria-label="刷新" title="刷新"><svg class="glyph" aria-hidden="true"><use href="#i-refresh"></use></svg><span>刷新</span></button><button class="text-button" id="attention-copy-output" type="button" aria-label="复制" title="复制"><svg class="glyph" aria-hidden="true"><use href="#i-copy"></use></svg><span>复制</span></button><button class="text-button" id="attention-focus-button" type="button" aria-label="在电脑中打开" title="在电脑中打开"><svg class="glyph" aria-hidden="true"><use href="#i-focus"></use></svg><span>在电脑中打开</span></button></div></div>
-        <pre class="output-console attention-output-console" id="attention-output-console" tabindex="0">正在等待通知目标…</pre>
-        <div class="output-sync"><span data-output-status></span><button class="text-button" type="button" data-output-follow>暂停更新</button><button class="text-button" id="attention-jump-latest" type="button">跳到最新</button></div>
-        <p class="sr-only" id="attention-output-announcer" role="status" aria-live="polite"></p>
-        <p class="attention-error" id="attention-error" role="alert" aria-live="polite"></p>
-        <p class="privacy-note">输出只在本次请求中读取，不会保存到桥接服务。</p>
-      </div>
-      <div class="attention-control-heading" id="attention-control-heading"><p>确认上方输出后，直接输入回复。</p></div>
-      <div class="attention-control-slot" id="attention-control-slot"></div>
-    </section>
-
-    <section class="view" id="overview-view" role="tabpanel" aria-labelledby="tab-overview">
-      <div class="task-overview">
-        <div class="section-heading">
-          <h2 id="task-list-heading">任务总览</h2>
-          <span id="overview-sync"></span>
-          <button class="icon-button" id="refresh-button" type="button" aria-label="刷新任务"><svg class="glyph" aria-hidden="true"><use href="#i-refresh"></use></svg></button>
-        </div>
-        <div class="task-filters" role="group" aria-label="按状态筛选任务">
-          <button type="button" data-filter="all" aria-controls="task-list" aria-pressed="true"><b>0</b><span>全部</span></button>
-          <button type="button" data-filter="blocked" aria-controls="task-list" aria-pressed="false"><b>0</b><span>需要介入</span></button>
-          <button type="button" data-filter="working" aria-controls="task-list" aria-pressed="false"><b>0</b><span>运行中</span></button>
-          <button type="button" data-filter="done" aria-controls="task-list" aria-pressed="false"><b>0</b><span>已完成</span></button>
-        </div>
-      </div>
-      <div class="task-list" id="task-list" aria-labelledby="task-list-heading"><div class="empty-state">正在读取任务…</div></div>
-      <div class="section-heading output-heading" id="preview-heading"><div><p class="eyebrow" id="preview-time">当前任务</p><h3 id="preview-title">最近输出</h3></div><button class="text-button" type="button" data-view="output">查看并回复</button></div>
-      <pre class="output-preview" id="output-preview" tabindex="0">正在等待输出…</pre>
-      <p class="sr-only" id="output-status-announcer" role="status" aria-live="polite"></p>
-      <details class="session-details owner-diagnostics" id="diagnostics-details" hidden><summary>高级诊断</summary><div class="session-details-body"><p class="privacy-note">仅 owner 令牌登录可见。这里可能包含内部标识符、网络地址和运行状态，请勿在共享屏幕或截图中展示。</p><div class="metrics" aria-label="会话摘要"><div><b id="metric-state">—</b><span>当前任务状态</span></div><div><b id="metric-focus">—</b><span>电脑显示</span></div><div><b id="metric-output">—</b><span>任务数量</span></div></div><div class="status-grid" id="status-grid"><div class="skeleton-grid" aria-label="等待诊断"><i></i><i></i><i></i><i></i></div></div><pre class="diagnostics-console" id="diagnostics-output" tabindex="0">展开后加载 owner 诊断信息。</pre></div></details>
-    </section>
-
-    <section class="view is-hidden" id="output-view" role="tabpanel" aria-labelledby="tab-output" hidden>
-      <div class="output-toolbar"><strong class="output-target-label" id="output-target-label">未选择任务</strong></div>
-      <div class="section-heading console-heading"><h3><svg class="glyph" aria-hidden="true"><use href="#i-output"></use></svg>最近输出</h3><div class="heading-actions"><button class="text-button" id="output-refresh" type="button" aria-label="刷新" title="刷新"><svg class="glyph" aria-hidden="true"><use href="#i-refresh"></use></svg><span>刷新</span></button><button class="text-button" id="copy-output" type="button" aria-label="复制" title="复制"><svg class="glyph" aria-hidden="true"><use href="#i-copy"></use></svg><span>复制</span></button><button class="text-button" id="clear-output" type="button" aria-label="清除预览" title="清除预览"><svg class="glyph" aria-hidden="true"><use href="#i-clear"></use></svg><span>清除预览</span></button></div></div>
-      <pre class="output-console" id="output-console" tabindex="0">选择一个窗格后读取最近输出。</pre>
-      <div class="output-sync">
-        <span data-output-status></span>
-        <button class="text-button" type="button" data-output-follow>暂停更新</button>
-        <button class="text-button" id="output-jump-latest" type="button">跳到最新</button>
-      </div>
-      <p class="sr-only" id="output-console-announcer" role="status" aria-live="polite"></p>
-      <div id="output-control-slot"></div>
-    </section>
-
-    <section class="view is-hidden" id="focus-view" role="tabpanel" aria-labelledby="tab-focus" hidden>
-      <div class="section-heading"><div><p class="eyebrow">DESKTOP</p><h3>电脑显示</h3></div></div>
-      <p class="section-intro">在电脑中打开任务或工作区，手机当前选择保持不变。</p>
-      <div class="focus-list" id="focus-list"><div class="empty-state">暂无可打开的任务</div></div>
-      <div class="section-heading workspace-heading"><div><p class="eyebrow">WORKSPACES</p><h3>工作区</h3></div></div>
-      <div class="focus-list" id="workspace-list"><div class="empty-state">暂无可打开的工作区</div></div>
-    </section>
-
-    <section class="view is-hidden" id="control-view" role="tabpanel" aria-labelledby="tab-control" hidden>
-      <div class="section-heading"><div><p class="eyebrow">REPLY & TASKS</p><h3>回复与任务</h3></div></div>
-      <p class="section-intro">回复当前任务，或发送新的任务。文字不会保存到桥接服务。</p>
-
-      <div id="control-surface-home">
-        <div id="control-surface">
-          <div class="control-target">
-            <span class="control-target-label">当前任务</span>
-            <strong class="control-target-name" id="control-target-name">未选择任务</strong>
-            <p class="control-hint" id="control-target-hint">先选择一个任务。</p>
-          </div>
-
-          <form class="control-card" id="input-form" novalidate>
-            <div class="control-card-heading"><div><p class="eyebrow">REPLY</p><h4>回复当前任务</h4></div><span class="control-badge muted">当前任务</span></div>
-            <label class="sr-only" for="input-text">回复内容</label>
-            <button type="button" class="icon-button" id="input-tools-toggle" aria-label="终端按键和更多输入选项" title="终端按键和更多输入选项" aria-expanded="false" aria-controls="terminal-keys input-text-button new-task"><svg class="glyph" aria-hidden="true"><use href="#i-plus"></use></svg></button>
-            <textarea id="input-text" rows="3" data-max-bytes="8192" aria-describedby="input-help input-count" placeholder="输入回复或指令…" spellcheck="false"></textarea>
-            <div class="control-meta"><span id="input-help">单发回车请使用终端按键</span><span id="input-count">0 / 8K</span></div>
-            <p class="form-error" id="input-error" role="alert" aria-live="polite"></p>
-            <div class="reply-actions"><button class="primary-button" type="submit" id="reply-button" aria-label="发送回复并回车" title="发送回复并回车" disabled><svg class="glyph" aria-hidden="true"><use href="#i-send"></use></svg><span>发送回复</span><span class="button-spinner" aria-hidden="true"></span></button><button class="secondary-button" type="button" id="input-text-button"><span>仅输入文字</span><span class="button-spinner" aria-hidden="true"></span></button></div>
-            <details class="terminal-tools" id="terminal-keys"><summary>终端按键<small>只发按键，保留草稿</small></summary>
-            <div class="keypad" aria-label="常用终端按键">
-              <button type="button" class="key-button" data-input-key="enter" aria-label="单发回车">回车</button>
-              <button type="button" class="key-button" data-input-key="escape">Esc</button>
-              <button type="button" class="key-button" data-input-key="tab">Tab</button>
-              <button type="button" class="key-button" data-input-key="backspace">⌫</button>
-              <button type="button" class="key-button" data-input-key="up">↑</button>
-              <button type="button" class="key-button" data-input-key="down">↓</button>
-              <button type="button" class="key-button" data-input-key="left">←</button>
-              <button type="button" class="key-button" data-input-key="right">→</button>
-              <button type="button" class="key-button danger-key" data-input-key="ctrl+c">Ctrl+C</button>
-            </div>
-            </details>
-          </form>
-          <details class="new-task-tools" id="new-task"><summary><span>发送新任务</span><small>确认后提交给当前智能体</small></summary>
-            <form class="control-card" id="prompt-form" novalidate>
-              <div class="control-card-heading"><h4>发送新任务</h4><span class="control-badge">发送前确认</span></div>
-              <label class="sr-only" for="prompt-text">任务内容</label>
-              <textarea id="prompt-text" rows="5" data-max-bytes="32768" aria-describedby="prompt-count" placeholder="例如：检查刚才的测试失败并给出修复方案。" spellcheck="true"></textarea>
-              <div class="control-meta"><span>会自动提交到当前智能体</span><span id="prompt-count">0 / 32K</span></div>
-              <p class="form-error" id="prompt-error" role="alert" aria-live="polite"></p>
-              <button class="primary-button full-width" type="submit" id="prompt-button"><span>发送新任务</span><span class="button-spinner" aria-hidden="true"></span></button>
-            </form>
-          </details>
-          <p class="privacy-note">输入只发送到当前选择的任务。Ctrl+C 等中断操作会再次确认。</p>
-        </div>
-      </div>
-    </section>
-
+    <div class="banners">
+      <div class="offline-banner" id="offline-banner" role="status" hidden></div>
+      <div class="update-banner" id="update-banner" role="status" hidden>新版界面可用，重载会清空草稿<button class="secondary-button" id="update-reload" type="button">重新加载新版</button></div>
+      <div id="attention-note" class="attention-note" hidden>
+        <svg class="glyph" aria-hidden="true"><use href="#i-attention"></use></svg>
+        <span id="attention-detail" role="status"></span>
+        <button class="text-button" type="button" id="attention-keys" aria-expanded="false" aria-controls="terminal-keys">终端按键</button>
+        <button class="icon-button" type="button" id="attention-dismiss" aria-label="收起提醒"><svg class="glyph" aria-hidden="true"><use href="#i-close"></use></svg></button>
       </div>
     </div>
 
-    <nav class="mobile-actions" aria-label="手机快捷操作">
-      <button type="button" data-view="overview"><svg class="glyph" aria-hidden="true"><use href="#i-overview"></use></svg><span>总览</span><span id="other-blocked-count" hidden></span></button>
-      <button type="button" data-view="output"><svg class="glyph" aria-hidden="true"><use href="#i-output"></use></svg><span>输出</span></button>
-      <button type="button" data-view="focus"><svg class="glyph" aria-hidden="true"><use href="#i-focus"></use></svg><span>电脑显示</span></button>
-      <button type="button" data-view="control" aria-label="回复与任务"><svg class="glyph" aria-hidden="true"><use href="#i-control"></use></svg><span>回复</span></button>
-      <button type="button" id="mobile-attention" data-view="attention" hidden><svg class="glyph" aria-hidden="true"><use href="#i-attention"></use></svg><span>待处理</span></button>
-    </nav>
-    <div class="offline-banner" id="offline-banner" role="status" hidden>暂时离线，正在重试连接…</div>
-    <div class="update-banner" id="update-banner" role="status" hidden><span>发现新版界面，可安全更新。</span><button class="secondary-button" id="update-reload" type="button">重新加载新版</button></div>
+    <section class="conversation" aria-labelledby="agent-heading">
+      <div id="output-scroll" tabindex="0" role="region" aria-label="最近输出">
+        <div id="output-empty" class="empty-output" hidden>
+          <svg class="glyph" aria-hidden="true"><use href="#i-output"></use></svg>
+          <strong id="empty-title"></strong><p id="empty-detail"></p>
+          <button type="button" class="secondary-button" id="empty-switch" data-panel="task-drawer">切换任务</button>
+        </div>
+        <pre id="output-console" class="output-console"></pre>
+        <div class="output-actions" id="output-actions">
+          <button type="button" class="icon-button" id="copy-output" aria-label="复制输出" title="复制输出"><svg class="glyph" aria-hidden="true"><use href="#i-copy"></use></svg></button>
+          <button type="button" class="icon-button" id="output-refresh" aria-label="刷新输出" title="刷新输出"><svg class="glyph" aria-hidden="true"><use href="#i-refresh"></use></svg></button>
+          <span id="output-status"></span>
+        </div>
+      </div>
+      <p id="output-error" class="form-error" role="alert"></p>
+      <button type="button" class="glass jump-latest" id="output-jump-latest" hidden><span>回到最新</span><svg class="glyph" aria-hidden="true"><use href="#i-down"></use></svg></button>
+      <p class="sr-only" id="output-status-announcer" role="status"></p>
+    </section>
+
+    <footer id="control-surface">
+      <section id="terminal-keys" class="glass keypad-panel" aria-label="终端按键" tabindex="-1" hidden>
+        <div class="keypad-heading"><strong>终端按键</strong><span>按键不附带草稿</span><button type="button" id="input-text-button" class="text-button" disabled>仅输入文字</button></div>
+        <div class="keypad">
+          <button type="button" data-input-key="escape">Esc</button>
+          <button type="button" data-input-key="tab">Tab</button>
+          <button type="button" data-input-key="backspace" aria-label="退格">⌫</button>
+          <button type="button" data-input-key="ctrl+c" class="danger-key">Ctrl+C</button>
+          <button type="button" data-input-key="left" aria-label="向左">←</button>
+          <button type="button" data-input-key="up" aria-label="向上">↑</button>
+          <button type="button" data-input-key="down" aria-label="向下">↓</button>
+          <button type="button" data-input-key="right" aria-label="向右">→</button>
+          <button type="button" data-input-key="enter" aria-label="单发回车">回车 ↵</button>
+        </div>
+      </section>
+      <p class="form-error" id="input-error" role="alert"></p>
+      <form id="input-form" class="glass composer" novalidate>
+        <button type="button" class="icon-button" id="input-tools-toggle" aria-label="终端按键和更多输入选项" title="终端按键" aria-expanded="false" aria-controls="terminal-keys"><svg class="glyph" aria-hidden="true"><use href="#i-plus"></use></svg></button>
+        <label class="sr-only" for="input-text">回复当前任务</label>
+        <textarea id="input-text" rows="1" data-max-bytes="8192" aria-describedby="input-count input-error" placeholder="输入回复…" spellcheck="false"></textarea>
+        <span id="input-count" hidden></span>
+        <button class="icon-button" type="submit" id="reply-button" aria-label="发送回复并回车" title="发送回复并回车" disabled><svg class="glyph" aria-hidden="true"><use href="#i-send"></use></svg><span class="button-spinner" aria-hidden="true"></span></button>
+      </form>
+    </footer>
+
+    <dialog id="task-drawer" class="drawer" aria-labelledby="task-list-heading">
+      <header class="panel-header">
+        <h2 id="task-list-heading">会话</h2>
+        <button class="icon-button" id="refresh-button" type="button" aria-label="刷新任务"><svg class="glyph" aria-hidden="true"><use href="#i-refresh"></use></svg></button>
+        <button class="icon-button" type="button" data-close aria-label="关闭会话列表" autofocus><svg class="glyph" aria-hidden="true"><use href="#i-close"></use></svg></button>
+      </header>
+      <label class="task-search"><svg class="glyph" aria-hidden="true"><use href="#i-search"></use></svg><input type="search" id="task-search" autocomplete="off" aria-label="搜索任务或工作区" placeholder="搜索任务或工作区"></label>
+      <div class="task-filters" role="group" aria-label="按状态筛选任务">
+        <button type="button" data-filter="all" aria-controls="task-list" aria-pressed="true">全部 <b>0</b></button>
+        <button type="button" data-filter="blocked" aria-controls="task-list" aria-pressed="false">待处理 <b>0</b></button>
+        <button type="button" data-filter="working" aria-controls="task-list" aria-pressed="false">运行中 <b>0</b></button>
+        <button type="button" data-filter="done" aria-controls="task-list" aria-pressed="false">已完成 <b>0</b></button>
+      </div>
+      <div id="task-list" aria-labelledby="task-list-heading"></div>
+      <footer class="drawer-footer"><span id="connection-label" role="status">连接中</span><span id="overview-sync"></span></footer>
+    </dialog>
+
+    <dialog id="options-panel" class="sheet" aria-labelledby="options-title">
+      <header class="panel-header"><h2 id="options-title">会话选项</h2><button type="button" class="icon-button" data-close aria-label="关闭选项" autofocus><svg class="glyph" aria-hidden="true"><use href="#i-close"></use></svg></button></header>
+      <p class="panel-caption" id="output-target-label"></p>
+      <div class="output-options">
+        <button type="button" id="output-follow" class="secondary-button"><svg class="glyph" aria-hidden="true"><use href="#i-idle"></use></svg><span>暂停更新</span></button>
+        <button type="button" id="clear-output" class="secondary-button"><svg class="glyph" aria-hidden="true"><use href="#i-clear"></use></svg>清除预览</button>
+      </div>
+      <button type="button" class="option" data-panel="focus-view" id="focus-toggle"><svg class="glyph" aria-hidden="true"><use href="#i-focus"></use></svg>电脑显示<svg class="glyph" aria-hidden="true"><use href="#i-chevron"></use></svg></button>
+      <button type="button" class="option" data-panel="push-card" id="notification-toggle"><svg class="glyph" aria-hidden="true"><use href="#i-bell"></use></svg>任务提醒<svg class="glyph" aria-hidden="true"><use href="#i-chevron"></use></svg></button>
+      <div class="appearance option"><svg class="glyph" aria-hidden="true"><use href="#i-theme"></use></svg>外观
+        <div role="group" aria-label="外观"><button type="button" data-appearance="system">跟随系统</button><button type="button" data-appearance="light">浅色</button><button type="button" data-appearance="dark">深色</button></div>
+      </div>
+      <details class="session-details" id="diagnostics-details" hidden>
+        <summary>高级诊断</summary>
+        <p class="panel-caption">仅 owner 令牌登录可见。包含内部标识符、网络地址和运行状态，请勿在共享屏幕或截图中展示。</p>
+        <div class="metrics" aria-label="会话摘要"><div><b id="metric-state">—</b>任务状态</div><div><b id="metric-focus">—</b>电脑显示</div><div><b id="metric-output">—</b>任务数量</div></div>
+        <div id="status-grid" class="status-grid"></div><pre id="diagnostics-output" class="diagnostics-console"></pre>
+      </details>
+      <button class="option" id="logout-button" type="button"><svg class="glyph" aria-hidden="true"><use href="#i-logout"></use></svg>退出登录</button>
+    </dialog>
+
+    <dialog id="new-task" class="sheet" aria-labelledby="prompt-heading">
+      <header class="panel-header"><h2 id="prompt-heading">发送新任务</h2><button type="button" class="icon-button" data-close aria-label="关闭新任务"><svg class="glyph" aria-hidden="true"><use href="#i-close"></use></svg></button></header>
+      <p class="panel-caption">发送给 <strong id="control-target-name"></strong> <span id="prompt-status" role="status"></span></p>
+      <form id="prompt-form" novalidate>
+        <label class="sr-only" for="prompt-text">任务内容</label>
+        <textarea id="prompt-text" rows="4" data-max-bytes="32768" aria-describedby="control-target-name prompt-status prompt-count prompt-error" placeholder="描述想交给当前智能体的任务…" spellcheck="true" autofocus></textarea>
+        <p class="form-error" id="prompt-error" role="alert"></p>
+        <div class="prompt-actions"><span id="prompt-count">0 / 32,768 字节</span><button class="primary-button" type="submit" id="prompt-button" disabled>确认并发送<span class="button-spinner" aria-hidden="true"></span></button></div>
+      </form>
+    </dialog>
+
+    <dialog id="focus-view" class="sheet" aria-labelledby="focus-heading">
+      <header class="panel-header"><h2 id="focus-heading">电脑显示</h2><button type="button" class="icon-button" data-close aria-label="关闭电脑显示" autofocus><svg class="glyph" aria-hidden="true"><use href="#i-close"></use></svg></button></header>
+      <p class="panel-caption">电脑正在显示 <strong id="desktop-focus"></strong>。切换电脑显示不会改变手机上的回复目标。</p>
+      <h3>任务</h3><div class="focus-list" id="focus-list"></div>
+      <h3>工作区</h3><div class="focus-list" id="workspace-list"></div>
+    </dialog>
+
+    <dialog id="push-card" class="sheet" aria-labelledby="push-heading">
+      <header class="panel-header"><h2 id="push-heading">任务提醒</h2><button type="button" class="icon-button" data-close aria-label="关闭任务提醒" autofocus><svg class="glyph" aria-hidden="true"><use href="#i-close"></use></svg></button></header>
+      <p class="panel-caption">在任务完成或需要你回复时收到通知。通知不包含终端输出。</p>
+      <p class="push-hint" id="push-hint"></p>
+      <button class="primary-button full-width" id="push-button" type="button">开启提醒</button>
+    </dialog>
   </main>
-  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
-  <script src="/app.js?v=35" type="module"></script>
+  <div class="toast" id="toast" role="status" hidden></div>
+  <script src="/app.js?v=36" type="module"></script>
 </body>
 </html>

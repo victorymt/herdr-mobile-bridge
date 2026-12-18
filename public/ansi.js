@@ -1,8 +1,6 @@
 const ESC = '\u001b';
 const BEL = '\u0007';
 
-const DEFAULT_FOREGROUND = '#bddbca';
-const DEFAULT_BACKGROUND = '#060b08';
 const ANSI_COLORS = Object.freeze([
   '#000000', '#cd3131', '#0dbc79', '#e5e510',
   '#2472c8', '#bc3fbc', '#11a8cd', '#e5e5e5',
@@ -187,17 +185,67 @@ export function ansiToText(value) {
   return parseAnsi(value).map((segment) => segment.text).join('');
 }
 
+// parseAnsi emits only six-digit hex colors and integer rgb() triples.
+function channels(color) {
+  return color.startsWith('#')
+    ? color.slice(1).match(/../g).map((pair) => Number.parseInt(pair, 16))
+    : color.match(/\d+/g).map(Number);
+}
+
+function luminance(rgb) {
+  const [r, g, b] = rgb.map((channel) => {
+    const c = channel / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+// Preserve readable colors. For low contrast, tint towards the end of the
+// scale with higher contrast, keeping as much of the original hue as possible.
+function readableColor(foreground, surface) {
+  const target = surface < 0.179 ? 255 : 0;
+  if (foreground) {
+    const rgb = channels(foreground);
+    for (let step = 0; step < 10; step += 1) {
+      const mixed = rgb.map((c) => Math.round(c + (target - c) * step / 10));
+      const ink = luminance(mixed);
+      if ((Math.max(ink, surface) + 0.05) / (Math.min(ink, surface) + 0.05) >= 4.5) {
+        return step ? `rgb(${mixed.join(', ')})` : foreground;
+      }
+    }
+  }
+  return target ? '#ffffff' : '#000000';
+}
+
+// Allow some variation across the light and dark gradients.
+const LIGHT_SURFACE = luminance(channels('#e2e8f7'));
+const DARK_SURFACE = luminance(channels('#202639'));
+
 function styleAttributes(style) {
-  const foreground = style.inverse ? (style.background || DEFAULT_BACKGROUND) : (style.foreground || DEFAULT_FOREGROUND);
-  const background = style.inverse ? (style.foreground || DEFAULT_FOREGROUND) : style.background;
+  const foreground = style.inverse ? style.background : style.foreground;
+  const background = style.inverse ? style.foreground : style.background;
   const attributes = {
-    color: foreground,
     'font-weight': style.bold ? '700' : undefined,
-    opacity: style.dim ? '0.72' : undefined,
+    // Blending a colored run back into the page defeats contrast correction.
+    opacity: style.dim && !foreground && !background && !style.inverse ? '0.72' : undefined,
     'font-style': style.italic ? 'italic' : undefined,
     'text-decoration': [style.underline ? 'underline' : '', style.strike ? 'line-through' : ''].filter(Boolean).join(' ') || undefined,
   };
-  if (background) attributes['background-color'] = background;
+  if (background) {
+    attributes['background-color'] = background;
+    attributes.color = readableColor(foreground, luminance(channels(background)));
+  } else {
+    if (style.inverse) {
+      attributes['background-color'] = 'CanvasText';
+      attributes.color = 'Canvas';
+    }
+    if (foreground) {
+      // CSS tracks theme changes even while a paused output is not rerendered.
+      attributes['--ansi-on-light'] = readableColor(foreground, style.inverse ? 0 : LIGHT_SURFACE);
+      attributes['--ansi-on-dark'] = readableColor(foreground, style.inverse ? 1 : DARK_SURFACE);
+      attributes.color = 'light-dark(var(--ansi-on-light), var(--ansi-on-dark))';
+    }
+  }
   return attributes;
 }
 

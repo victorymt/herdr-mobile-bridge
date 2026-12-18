@@ -1,37 +1,39 @@
 import { parseDeepLink } from './deep-link.js';
-import { ansiToText, renderAnsi } from './ansi.js';
+import { ansiToText, renderAnsi } from './ansi.js?v=36';
+import { setupDrawerSwipe, setupPanels, setupTheme, setupViewport } from './shell.js?v=36';
 
 const $ = (id) => document.getElementById(id);
 
 const model = {
   authenticated: false,
+  liveSession: false,
+  retryStartup: false,
   sessionGeneration: 0,
   authRequest: null,
   connected: false,
+  syncing: false,
   snapshot: null,
   panes: [],
   workspaces: [],
   output: '',
   outputPlain: '',
-  // The output buffer is shared by the desktop output view and the attention
-  // action panel. Keep its source pane explicit so switching views cannot
-  // accidentally present one pane's log as another pane's notification.
+  // Only output from the current selection may reach the screen or clipboard.
   outputPaneId: '',
   selectedPane: '',
+  rememberOnReconnect: false,
   draftPane: '',
   drafts: new Map(),
   controlBusy: false,
+  promptOpenCount: 0,
   focusBusy: false,
-  activeView: 'overview',
   taskFilter: 'all',
-  attention: null,
-  notificationOpen: false,
+  reminderDismissed: false,
+  pushBusy: false,
   pushStatusTimer: null,
   pushStatusRequest: 0,
   pushSubscriptionId: '',
   pushSubscriptionEndpoint: '',
   deepLink: null,
-  applyDeepLinkOnSync: false,
   outputError: '',
   outputLoading: false,
   outputRequest: 0,
@@ -44,31 +46,25 @@ const model = {
   streamResyncTimer: null,
   toastTimer: null,
   discoveryUrls: [],
-  discoveryQr: {},
   stateRequest: null,
   stateRefreshQueued: false,
   stateRefreshTimer: null,
   lastSyncAt: 0,
-  stale: false,
   streamGeneration: '',
   streamReset: false,
   streamResyncing: false,
   ownerDiagnostics: null,
   diagnosticsRequest: 0,
   cachedState: null,
-  mobileNavProtectionTimer: null,
-  mobileNavProtectionRetryTimer: null,
-  mobileNavProtectionLateTimer: null,
-  mobileNavProtectionFrame: null,
 };
 
-
+const LAST_TASK_KEY = 'herdr-mobile-bridge:last-task:v1';
 const CACHE_KEY = 'herdr-mobile-bridge:last-state:v1';
 const SESSION_MARKER_KEY = 'herdr-mobile-bridge:authenticated:v1';
 const STATE_DEBOUNCE_MS = 280;
 const OUTPUT_BOTTOM_THRESHOLD = 36;
-const outputScrollState = new WeakMap();
-const renderedOutput = new WeakMap();
+let renderedOutput = null;
+const listMarkup = new WeakMap();
 
 const STATUS_LABELS = {
   working: '运行中',
@@ -126,7 +122,10 @@ function storageRemove(key) {
 
 function setSessionMarker(value) {
   if (value) storageSet(SESSION_MARKER_KEY, '1');
-  else storageRemove(SESSION_MARKER_KEY);
+  else {
+    storageRemove(SESSION_MARKER_KEY);
+    storageRemove(LAST_TASK_KEY);
+  }
 }
 
 function hasSessionMarker() {
@@ -224,48 +223,38 @@ function csrfToken() {
   try { return decodeURIComponent(item.slice('XSRF-TOKEN='.length)); } catch { return ''; }
 }
 
-function setConnection(connected, reason = '') {
-  const reconnecting = connected && !model.connected;
+function setConnection(connected, reason = '', syncing = false) {
   model.connected = Boolean(connected);
+  model.syncing = syncing;
   if (!connected) invalidateOutputRequest();
-  model.stale = !model.connected;
   const dot = $('status-dot');
   const label = $('connection-label');
   const banner = $('offline-banner');
-  const detail = $('sync-detail');
-  const livePill = $('live-pill');
-  const liveLabel = $('live-label');
-  dot?.classList.toggle('offline', !model.connected);
-  if (label) label.textContent = model.connected ? '已连接' : '离线';
-  if (banner) {
-    banner.hidden = model.connected;
-    banner.textContent = reason || (model.cachedState ? '暂时离线，显示最近一次状态；恢复网络后将自动同步。' : '暂时离线，正在重试连接…');
-  }
-  if (detail) {
-    detail.textContent = model.connected
-      ? (model.lastSyncAt ? `状态同步于 ${new Date(model.lastSyncAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}` : '已连接')
-      : '状态可能已过期';
-    $('overview-sync').textContent = detail.textContent;
-  }
-  livePill?.classList.toggle('offline', !model.connected);
-  if (liveLabel) liveLabel.textContent = model.connected ? '实时状态' : (model.cachedState ? '缓存状态' : '已断开');
-  // Keep all mutation controls in sync with the transport state.  The focus
-  // and workspace lists are rendered from the snapshot, so merely updating
-  // the pane selector would leave stale enabled buttons after a disconnect
-  // (and disabled buttons on the first successful state load).
-  $('app-shell')?.setAttribute('aria-busy', model.authenticated && !model.connected ? 'true' : 'false');
+  dot.classList.toggle('offline', !model.connected);
+  label.textContent = model.connected ? '已连接' : syncing ? '同步中' : '离线';
+  banner.hidden = model.connected;
+  banner.textContent = reason || '暂时离线，正在重试连接…';
+  $('overview-sync').textContent = model.connected && model.lastSyncAt
+    ? `同步于 ${new Date(model.lastSyncAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`
+    : '状态可能已过期';
   updatePushAvailability();
-  renderPaneSelect();
+  renderSelection();
   renderFocus();
-  renderWorkspaces();
-  if (reconnecting && !model.applyDeepLinkOnSync) scheduleOutputRefresh(model.selectedPane, 0);
+}
+
+// A request started before a stream gap or a missing pane cannot certify the
+// current reply target, even if it resolves after reconnection.
+function revalidateState(reason) {
+  cancelStateRequest();
+  setConnection(false, reason, true);
+  scheduleStateRefresh(0);
 }
 
 function statusErrorMessage(error, fallback = '请求失败，请稍后重试。') {
   const status = Number(error?.status);
-  if (status === 401) return '登录已过期，请重新输入访问令牌。';
+  if (status === 401) return '登录已过期，请重新配对或使用访问令牌。';
   if (status === 403) return '请求被拒绝，请检查局域网地址、来源或 CSRF 状态。';
-  if (status === 404) return '目标已不存在，可能窗格已经关闭。';
+  if (status === 404) return '目标已不存在，任务可能已经关闭。';
   if (status === 409) return '当前状态不允许此操作，请刷新后重试。';
   if (status === 429) return '操作过于频繁，请稍后重试。';
   if (status >= 400 && status < 500) return fallback;
@@ -285,13 +274,13 @@ function updatePushAvailability() {
   if (!secure) {
     button.disabled = true;
     button.textContent = '需 HTTPS';
-    if (hint) hint.textContent = '当前是 HTTP 局域网入口；如需浏览器提醒，请另行配置仅限局域网的 HTTPS 反向代理。';
+    if (hint) hint.textContent = '当前是 HTTP 局域网入口。如需浏览器提醒，请配置仅限局域网的 HTTPS 反向代理。';
     return;
   }
   if (!supported) {
     button.disabled = true;
     button.textContent = '浏览器不支持';
-    if (hint) hint.textContent = '此浏览器不支持 Web Push；控制台查看、输出和控制仍可正常使用。';
+    if (hint) hint.textContent = '此浏览器不支持 Web Push，仍可正常查看任务和回复。';
     return;
   }
   if (button.dataset.enabled === 'true') {
@@ -300,27 +289,15 @@ function updatePushAvailability() {
     if (hint) hint.textContent = '浏览器会在任务完成或需要介入时发送轻量提醒。';
     return;
   }
-  button.disabled = !model.connected;
-  button.textContent = '开启提醒';
-  if (hint) hint.textContent = '需要 HTTPS 和浏览器通知权限；HTTP 局域网仍可正常查看和控制。';
-}
-
-function setNotificationOpen(open, { returnFocus = false } = {}) {
-  const toggle = $('notification-toggle');
-  const panel = $('push-card');
-  if (!toggle || !panel) return;
-  model.notificationOpen = Boolean(open);
-  panel.hidden = !model.notificationOpen;
-  toggle.setAttribute('aria-expanded', String(model.notificationOpen));
-  toggle.setAttribute('aria-label', model.notificationOpen ? '关闭通知设置' : '打开通知设置');
-  if (returnFocus) toggle.focus();
-  restartPushStatus();
+  button.disabled = !model.connected || model.pushBusy;
+  button.textContent = model.pushBusy ? '正在开启…' : '开启提醒';
+  if (hint) hint.textContent = '需要 HTTPS 和浏览器通知权限。HTTP 局域网仍可正常查看任务和回复。';
 }
 
 function restartPushStatus() {
   clearTimeout(model.pushStatusTimer);
   model.pushStatusRequest += 1;
-  if (model.notificationOpen && model.authenticated && navigator.onLine !== false && document.visibilityState !== 'hidden') void refreshPushStatus(model.pushStatusRequest);
+  if ($('push-card').open && model.authenticated && navigator.onLine !== false && document.visibilityState !== 'hidden') void refreshPushStatus(model.pushStatusRequest);
 }
 
 async function refreshPushStatus(request) {
@@ -353,7 +330,10 @@ async function refreshPushStatus(request) {
       else if (status.pending || status.retrying) message = '提醒已开启，正在发送最近的任务通知。';
       else message = '提醒已开启，最近没有待发送的通知。';
     }
-  } catch { message = '暂时无法读取投递状态，请稍后重试。'; }
+  } catch (error) {
+    if (request !== model.pushStatusRequest || handleExpiredSession(error)) return;
+    message = '暂时无法读取投递状态，请稍后重试。';
+  }
   if (request !== model.pushStatusRequest) return;
   node.textContent = message;
   model.pushStatusTimer = setTimeout(() => void refreshPushStatus(request), 5000);
@@ -361,6 +341,7 @@ async function refreshPushStatus(request) {
 
 function showToast(message, duration = 3200) {
   const node = $('toast');
+  (document.querySelector('dialog[open]') || document.body).append(node);
   node.textContent = message;
   node.hidden = false;
   clearTimeout(model.toastTimer);
@@ -372,18 +353,26 @@ function setAuthenticated(value) {
   if (!value) {
     model.ownerDiagnostics = null;
     model.diagnosticsRequest += 1;
+    model.pushBusy = false;
     model.pushSubscriptionId = '';
     model.pushSubscriptionEndpoint = '';
     $('push-button').dataset.enabled = 'false';
-    setNotificationOpen(false);
+    panels.close();
+    restartPushStatus();
+    $('push-delivery-status')?.remove();
+    setKeypad(false);
+    $('diagnostics-output').textContent = '';
+    $('status-grid').replaceChildren();
+    clearTimeout(model.toastTimer);
+    $('toast').hidden = true;
+    $('toast').textContent = '';
+    announce('');
     const diagnostics = $('diagnostics-details');
     if (diagnostics) { diagnostics.hidden = true; diagnostics.open = false; }
   }
   $('login-screen').hidden = value;
   $('app-shell').hidden = !value;
-  $('app-shell')?.setAttribute('aria-busy', value && !model.connected ? 'true' : 'false');
   if (typeof window.scrollTo === 'function') window.scrollTo({ top: 0, behavior: 'auto' });
-  if (value) scheduleMobileNavProtection();
 }
 
 async function discoverBridge() {
@@ -492,10 +481,14 @@ function taskStatus(pane) {
   return live !== 'unknown' ? live : paneStatus(model.cachedState?.pane_statuses?.[pane?.pane_id]);
 }
 
-function paneLocation(pane, index) {
+function paneWorkspace(pane) {
   const workspaceId = pane?.workspace_id || model.cachedState?.pane_statuses?.[pane?.pane_id]?.workspace_id;
   const workspace = model.workspaces.find((item) => (item.workspace_id || item.id) === workspaceId);
-  const workspaceLabel = workspace?.label || workspace?.name || '未命名工作区';
+  return workspace?.label || workspace?.name || '未命名工作区';
+}
+
+function paneLocation(pane, index) {
+  const workspaceLabel = paneWorkspace(pane);
   const displayName = paneDisplayName(pane, index);
   const agent = pane?.display_agent || pane?.agent;
   return agent && displayName !== agent ? `${workspaceLabel} · ${agent}` : workspaceLabel;
@@ -507,47 +500,75 @@ function paneIdentity(pane, index) {
   return location && location !== displayName ? `${displayName} · ${location}` : displayName;
 }
 
-function renderTaskContext() {
-  const targetIndex = model.panes.findIndex((pane) => pane.pane_id === model.selectedPane);
-  const target = targetIndex >= 0 ? model.panes[targetIndex] : undefined;
-  const status = taskStatus(target);
+function selectedTask() {
+  return model.panes.find((pane) => pane.pane_id && pane.pane_id === model.selectedPane);
+}
+
+function renderTaskContext(target) {
+  const link = model.deepLink;
+  const status = target ? taskStatus(target) : 'unknown';
+  const missing = model.selectedPane || link?.targetsTask;
+  const title = target ? paneDisplayName(target) : missing ? '任务已不可用' : '选择任务';
+  const identity = target ? paneIdentity(target) : title;
+  const state = model.connected ? statusLabel(status) : model.syncing ? '同步中' : '离线';
   $('app-shell').dataset.status = status;
-  $('agent-heading').textContent = target ? paneDisplayName(target, targetIndex) : model.selectedPane ? '任务已不可用' : '选择一个任务';
-  $('preview-title').textContent = target ? paneIdentity(target, targetIndex) : '最近输出';
-  $('agent-detail').textContent = target
-    ? `${statusLabel(status)} · ${paneLocation(target, targetIndex)}`
-    : '从下方任务列表或选择框中选择。';
+  $('agent-heading').textContent = title;
+  $('agent-detail').textContent = target ? `${state} · ${paneWorkspace(target)}` : '点此切换任务';
+  $('pane-context').setAttribute('aria-label', `${identity}，${state}，切换任务`);
+  $('pane-context').title = identity;
+  $('output-target-label').textContent = identity;
+  $('control-target-name').textContent = identity;
   $('metric-state').textContent = statusLabel(status);
   $('metric-output').textContent = String(model.panes.length);
-  const focusedIndex = model.panes.findIndex((pane) => pane.pane_id === model.snapshot?.focused_pane_id);
-  const focusedPane = focusedIndex >= 0 ? model.panes[focusedIndex] : undefined;
-  $('metric-focus').textContent = focusedPane ? paneDisplayName(focusedPane, focusedIndex) : '无';
-  if ($('desktop-focus')) $('desktop-focus').textContent = focusedPane
-    ? paneIdentity(focusedPane, focusedIndex)
-    : '暂无任务';
+  const focused = model.panes.find((pane) => pane.pane_id === model.snapshot?.focused_pane_id);
+  $('metric-focus').textContent = focused ? paneDisplayName(focused) : '无';
+  $('desktop-focus').textContent = focused ? paneIdentity(focused) : '无';
+
+  const blocked = status === 'blocked';
+  const fromNotification = link?.view === 'attention';
+  $('attention-note').hidden = !target || model.reminderDismissed || !(blocked || fromNotification);
+  const note = blocked ? '请查看输出并处理' : `来自通知 · ${statusLabel(status)}`;
+  if ($('attention-detail').textContent !== note) $('attention-detail').textContent = note;
+  $('attention-keys').hidden = !blocked;
+  $('attention-keys').disabled = !model.connected;
+}
+
+// Snapshot refreshes must not move keyboard focus or interrupt a pending tap.
+// Browsers normalize quotes and whitespace when reading back innerHTML.
+function updateList(list, content, attribute, fallback) {
+  if (listMarkup.get(list) === content) return;
+  const focused = list.contains(document.activeElement) && document.activeElement.getAttribute(attribute);
+  listMarkup.set(list, content);
+  list.innerHTML = content;
+  if (focused) {
+    const next = [...list.querySelectorAll(`[${attribute}]`)]
+      .find((button) => button.getAttribute(attribute) === focused && !button.disabled);
+    (next || fallback)?.focus({ preventScroll: true });
+  }
 }
 
 function renderTaskList() {
   const list = $('task-list');
   if (!list) return;
   const priorities = { blocked: 0, working: 1, waiting: 2, done: 3, idle: 4, unknown: 5 };
-  const entries = model.panes.map((pane, index) => ({ pane, index, status: taskStatus(pane) }))
-    .filter(({ pane }) => pane.pane_id);
+  const entries = model.panes.map((pane, index) => ({ pane, index, status: taskStatus(pane) }));
   const otherBlocked = entries.filter(({ pane, status }) =>
-    status === 'blocked' && (model.activeView === 'focus' || pane.pane_id !== model.selectedPane)).length;
+    status === 'blocked' && pane.pane_id !== model.selectedPane).length;
   const badge = $('other-blocked-count');
-  badge.hidden = model.activeView === 'overview' || !model.connected || !otherBlocked;
+  badge.hidden = !model.connected || !otherBlocked;
   badge.textContent = otherBlocked > 99 ? '99+' : String(otherBlocked);
-  badge.parentElement.setAttribute('aria-label', badge.hidden ? '总览' : `总览，${otherBlocked} 个任务需要介入`);
+  badge.parentElement.setAttribute('aria-label', badge.hidden ? '切换任务' : `切换任务，另有 ${otherBlocked} 个任务需要介入`);
   for (const button of document.querySelectorAll('[data-filter]')) {
     const filter = button.dataset.filter;
     const count = filter === 'all' ? entries.length : entries.filter(({ status }) => status === filter).length;
     button.querySelector('b').textContent = String(count);
     button.setAttribute('aria-pressed', String(filter === model.taskFilter));
   }
+  const search = $('task-search').value.trim().toLowerCase();
   const visible = entries.filter(({ status }) => model.taskFilter === 'all' || status === model.taskFilter)
+    .filter(({ pane, index }) => !search || paneIdentity(pane, index).toLowerCase().includes(search))
     .sort((a, b) => (priorities[a.status] ?? 5) - (priorities[b.status] ?? 5));
-  const emptyMessage = entries.length ? '暂无这类任务，点“全部”查看其他任务。' : '暂无任务，请先在电脑端打开 Herdr 任务。';
+  const emptyMessage = search ? '未找到匹配的任务' : entries.length ? '暂无这类任务，点“全部”查看其他任务。' : '暂无任务，请先在电脑端打开 Herdr 任务。';
   const content = visible.length ? visible.map(({ pane, index, status }) => {
     const selected = pane.pane_id === model.selectedPane;
     const icon = status === 'blocked' ? 'attention' : ['working', 'done', 'idle'].includes(status) ? status : 'output';
@@ -559,24 +580,21 @@ function renderTaskList() {
       <svg class="glyph" aria-hidden="true"><use href="#i-chevron"></use></svg>
     </button>`;
   }).join('') : `<div class="empty-state">${emptyMessage}</div>`;
-  if (list.innerHTML === content) return;
-  const focusedId = list.contains(document.activeElement) ? document.activeElement.closest('[data-open-pane]')?.dataset.openPane : '';
-  list.innerHTML = content;
-  if (focusedId) [...list.querySelectorAll('[data-open-pane]')].find((button) => button.dataset.openPane === focusedId)?.focus({ preventScroll: true });
+  updateList(list, content, 'data-open-pane', $('task-search'));
 }
 
 function openTask(paneId) {
-  const pane = model.panes.find((item) => item.pane_id === paneId);
-  if (!pane) return;
+  if (!model.panes.some((pane) => pane.pane_id === paneId)) return;
+  const changed = model.selectedPane !== paneId;
+  if (changed) clearOutput();
+  clearDeepLink();
+  panels.close();
   model.selectedPane = paneId;
-  clearControlError('prompt-error');
-  clearControlError('input-error');
-  renderPaneSelect();
-  if (taskStatus(pane) === 'blocked') {
-    model.attention = { pane: paneId, workspace: pane.workspace_id, agent: paneDisplayName(pane), event: 'pane_agent_status_changed' };
-    renderAttention();
-    switchView('attention');
-  } else switchView('output');
+  model.rememberOnReconnect = !model.connected;
+  if (model.connected) storageSet(LAST_TASK_KEY, paneId);
+  model.reminderDismissed = false;
+  renderSelection();
+  if (changed && model.connected) void loadPaneOutput();
 }
 
 function formatUptime(seconds) {
@@ -618,301 +636,175 @@ async function loadOwnerDiagnostics({ force = false } = {}) {
     if (request !== model.diagnosticsRequest || !model.authenticated) return;
     model.ownerDiagnostics = data;
     renderOwnerDiagnostics(data);
-  } catch {
-    if (request !== model.diagnosticsRequest) return;
+  } catch (error) {
+    if (request !== model.diagnosticsRequest || handleExpiredSession(error)) return;
     model.ownerDiagnostics = null;
+    $('diagnostics-output').textContent = '';
+    $('status-grid').replaceChildren();
     if (details) { details.hidden = true; details.open = false; }
   }
 }
 
-function renderOutput() {
-  renderOutputControls();
-  const text = model.output || '';
-  const styledOutput = Boolean(text);
-  const empty = !model.outputPaneId ? '选择一个窗格后读取最近输出。'
-    : model.outputPaused && !model.outputReadAt ? '点“恢复更新”重新读取输出。' : '该任务暂无输出';
-  const message = text || (model.outputLoading ? '正在读取…' : model.outputError || empty);
-  const preview = $('output-preview');
-  const consoleNode = $('output-console');
-  const attentionConsole = $('attention-output-console');
-  const attentionPane = model.attention?.pane || '';
-  const attentionOutputMatches = !attentionPane || model.outputPaneId === attentionPane;
-  const stick = (node) => {
-    if (!node) return true;
-    const remembered = outputScrollState.get(node);
-    return remembered === undefined
-      ? node.scrollHeight - node.scrollTop - node.clientHeight <= OUTPUT_BOTTOM_THRESHOLD
-      : remembered;
-  };
-  const put = (node, value, styled = false) => {
-    if (!node) return;
-    const previous = renderedOutput.get(node);
-    if (previous?.value === value && previous.styled === styled) return;
-    renderedOutput.set(node, { value, styled });
-    const shouldScroll = stick(node);
-    if (styled) renderAnsi(node, value);
-    else node.textContent = value;
-    if (shouldScroll) node.scrollTop = node.scrollHeight;
-  };
-  const previewMessage = model.outputPaneId || model.outputError ? message : '点击任务或“查看并回复”读取最近输出。';
-  put(preview, previewMessage, styledOutput && previewMessage === text);
-  put(consoleNode, message, styledOutput && message === text);
-  if (attentionConsole) {
-    const attentionMessage = !attentionOutputMatches
-      ? '正在读取通知目标输出…'
-      : message === '选择一个窗格后读取最近输出。'
-      ? (model.attention?.pane ? '暂无输出' : '正在等待通知目标…')
-      : message;
-    put(attentionConsole, attentionMessage, styledOutput && attentionOutputMatches && attentionMessage === text);
-  }
-  const attentionError = $('attention-error');
-  if (attentionError) {
-    attentionError.textContent = model.outputError && !model.outputLoading ? model.outputError : '';
-  }
-  $('copy-output')?.toggleAttribute('disabled', !text);
-  $('attention-copy-output')?.toggleAttribute('disabled', !text || !attentionOutputMatches);
-  $('output-jump-latest')?.toggleAttribute('disabled', !text);
-  $('attention-jump-latest')?.toggleAttribute('disabled', !text || !attentionOutputMatches);
-  const announcement = model.outputLoading && !text
-    ? '正在读取窗格输出'
-    : model.outputError
-      ? `输出读取失败：${model.outputError}`
-      : text
-        ? `已加载 ${model.outputPlain.split('\n').filter(Boolean).length} 行输出`
-        : '当前没有输出';
-  if (announcement !== model.lastOutputAnnouncement) {
-    model.lastOutputAnnouncement = announcement;
-    announce(announcement, 'output-status-announcer');
-    announce(announcement, 'output-console-announcer');
-    announce(announcement, 'attention-output-announcer');
-  }
+function clearOutput() {
+  invalidateOutputRequest();
+  model.output = '';
+  model.outputPlain = '';
+  model.outputPaneId = '';
+  model.outputError = '';
+  model.outputReadAt = 0;
+  model.outputPaused = false;
 }
 
-function renderPaneSelect() {
-  const current = model.selectedPane;
-  syncDraftTarget(current);
-  if (model.outputPaneId && model.outputPaneId !== current) {
-    invalidateOutputRequest();
-    model.output = '';
-    model.outputPlain = '';
-    model.outputPaneId = '';
-    model.outputError = '';
-    model.outputPaused = false;
-    model.outputReadAt = 0;
-    renderOutput();
+function renderOutput(target = selectedTask()) {
+  const node = $('output-console');
+  const text = model.output;
+  const empty = $('output-empty');
+  const missing = !target && (model.selectedPane || model.deepLink?.targetsTask);
+  node.hidden = !text;
+  empty.hidden = Boolean(text);
+  if (!text) {
+    let title = '暂无输出';
+    let detail = '任务有新进展时会自动显示。';
+    if (!target) {
+      title = missing ? '任务已不可用' : '暂无任务';
+      const link = model.deepLink;
+      const workspace = link?.workspace && model.workspaces.find((item) => item.workspace_id === link.workspace);
+      const summary = [link?.agent, workspace?.label, link?.status && statusLabel(link.status)].filter(Boolean).join(' · ');
+      detail = missing ? `${summary ? `通知信息为 ${summary}。` : ''}请切换到可用任务后再回复。` : '在电脑上打开 Herdr 任务后，即可在这里查看进度。';
+    } else if (!model.connected) {
+      title = model.syncing ? '正在同步…' : '等待连接';
+      detail = '连接恢复后可查看最新输出。';
+    } else if (model.outputPaused) {
+      title = '更新已暂停';
+      detail = '点“回到最新”继续查看。';
+    } else if (model.outputError) {
+      title = '暂时无法读取输出';
+      detail = '可以手动刷新或等待重试。';
+    } else if (!model.outputReadAt) {
+      title = '正在读取…';
+      detail = '';
+    }
+    $('empty-title').textContent = title;
+    $('empty-detail').textContent = detail;
+    $('empty-switch').hidden = Boolean(target);
+    $('empty-switch').textContent = model.panes.length ? '切换任务' : '查看会话列表';
   }
-  const available = model.panes.some((pane) => pane.pane_id === current);
-  if (!available && model.outputLoading) invalidateOutputRequest();
-  for (const field of [$('input-text'), $('prompt-text')]) field.disabled = !available;
-  let options = '<option value="">选择任务</option>' + model.panes.map((pane, index) => `<option value="${escapeHtml(pane.pane_id || '')}">${escapeHtml(paneIdentity(pane, index))} · ${escapeHtml(statusLabel(taskStatus(pane)))}</option>`).join('');
-  if (current && !available) options += `<option value="${escapeHtml(current)}" disabled>任务已不可用</option>`;
-  const targetIndex = model.panes.findIndex((pane) => pane.pane_id === current);
-  const target = targetIndex >= 0 ? model.panes[targetIndex] : undefined;
-  const targetLabel = target ? `${paneIdentity(target, targetIndex)} · ${statusLabel(taskStatus(target))}` : current ? '任务已不可用，请重新选择' : '未选择任务';
-  const contextSelect = $('context-pane');
-  if (contextSelect) {
-    if (contextSelect.innerHTML !== options) contextSelect.innerHTML = options;
-    contextSelect.value = current;
-    contextSelect.disabled = model.activeView === 'attention' && Boolean(model.attention?.pane);
+  if (renderedOutput !== text) {
+    renderedOutput = text;
+    renderAnsi(node, text);
+    if (text) announce(`已加载 ${model.outputPlain.split('\n').length} 行输出`);
   }
-  const hint = $('control-target-hint');
-  const contextHint = $('context-hint');
-  const targetHint = !model.connected
-    ? '当前离线，恢复连接后才能操作。'
-    : target
-      ? '输入只会发送到上面这项任务。'
-      : current
-        ? '任务已不可用，请刷新状态或选择其他任务。'
-        : '先选择一个任务。';
-  if (hint) hint.textContent = targetHint;
-  if (contextHint) contextHint.textContent = !model.connected
-    ? '当前离线，恢复连接后才能操作。'
-    : target
-      ? model.activeView === 'attention' ? '正在查看此任务，返回任务列表可切换。' : '下方输出和回复均属于此任务。'
-      : current
-        ? '任务已不可用，请刷新状态或选择其他任务。'
-        : '选择一个任务，查看输出或回复。';
-  const outputTarget = $('output-target-label');
-  if (outputTarget) outputTarget.textContent = targetLabel;
-  const controlTarget = $('control-target-name');
-  if (controlTarget) controlTarget.textContent = targetLabel;
+  renderOutputControls(target);
+  if (!model.outputPaused) scrollToLatest();
+}
+
+function renderOutputControls(target = selectedTask()) {
+  const available = Boolean(model.connected && target);
+  $('output-actions').hidden = !target;
+  $('output-refresh').disabled = !available || model.outputLoading;
+  $('output-refresh').classList.toggle('is-spinning', model.outputLoading && !model.outputReadAt);
+  $('copy-output').disabled = !model.output;
+  $('clear-output').disabled = !model.output && !model.outputLoading;
+  $('output-follow').disabled = !available;
+  $('output-follow').querySelector('span').textContent = model.outputPaused ? '恢复更新' : '暂停更新';
+  $('output-jump-latest').hidden = !model.outputPaused || !available;
+  const time = model.outputReadAt ? new Date(model.outputReadAt).toLocaleTimeString('zh-CN', { hour12: false }) : '';
+  const status = model.syncing ? '同步中' : !model.connected ? '离线' : model.outputPaused ? '已暂停'
+    : model.outputError ? '更新失败' : time ? '更新于' : '正在读取…';
+  const next = time ? `${status} ${time}` : status;
+  if ($('output-status').textContent !== next) $('output-status').textContent = next;
+  if ($('output-error').textContent !== model.outputError) $('output-error').textContent = model.outputError;
+}
+
+function renderSelection() {
+  const target = selectedTask();
+  syncDraftTarget(model.selectedPane);
+  if (!target || (model.outputPaneId && model.outputPaneId !== model.selectedPane)) clearOutput();
+  renderControlAvailability(target);
+  renderTaskContext(target);
+  renderTaskList();
+  renderOutput(target);
+}
+
+function renderControlAvailability(target) {
+  for (const field of [$('input-text'), $('prompt-text')]) field.disabled = !target;
+  $('input-text').placeholder = target ? '输入回复…' : '请先选择任务';
+  $('input-tools-toggle').disabled = !target;
+  $('new-task-toggle').disabled = !target;
+  const status = !target ? '任务已关闭，无法发送。' : model.syncing ? '同步中，请稍候。'
+    : model.connected ? '' : '离线，可先编辑，恢复连接后再发送。';
+  if ($('prompt-status').textContent !== status) $('prompt-status').textContent = status;
+  if (!target) setKeypad(false);
   updateReplyActions();
   for (const button of [$('prompt-button'), ...document.querySelectorAll('[data-input-key]')]) {
-    button.disabled = !model.connected || !current || !available || model.controlBusy;
+    button.disabled = !model.connected || !target || model.controlBusy;
   }
-  const attentionFocus = $('attention-focus-button');
-  if (attentionFocus) attentionFocus.disabled = !model.connected || !current || !available || model.focusBusy;
-  renderTaskContext();
-  renderTaskList();
-  renderOutputControls();
-}
-
-function renderOutputControls() {
-  const current = model.selectedPane;
-  const available = model.panes.some((pane) => pane.pane_id === current);
-  const outputRefresh = $('output-refresh');
-  if (outputRefresh) outputRefresh.disabled = !model.connected || !current || !available || model.outputLoading;
-  const attentionRefresh = $('attention-output-refresh');
-  if (attentionRefresh) attentionRefresh.disabled = !model.connected || !model.attention?.pane || model.outputLoading;
-  const time = model.outputReadAt ? new Date(model.outputReadAt).toLocaleTimeString('zh-CN', { hour12: false }) : '';
-  $('preview-time').textContent = time ? `上次读取 · ${time}` : '当前任务';
-  const matchesFilter = model.taskFilter === 'all' || model.panes.some((pane) =>
-    pane.pane_id === model.outputPaneId && taskStatus(pane) === model.taskFilter);
-  const showPreview = matchesFilter && Boolean(model.outputPaneId || model.outputError);
-  $('output-preview').hidden = !showPreview;
-  $('preview-heading').hidden = !showPreview;
-  const status = !model.connected ? '离线 · 更新暂停'
-    : !available ? '暂无可用任务'
-    : model.outputError ? '更新失败'
-    : model.outputPaused ? '已暂停'
-    : time ? '自动更新' : '正在读取…';
-  for (const button of document.querySelectorAll('[data-output-follow]')) {
-    button.disabled = !model.connected || !available;
-    button.textContent = model.outputPaused ? '恢复更新' : '暂停更新';
-    const row = button.parentElement;
-    row.toggleAttribute('data-paused', model.outputPaused || Boolean(model.outputError));
-    row.querySelector('[data-output-status]').textContent = time ? `${status} · ${time}` : status;
-  }
-}
-
-function attentionStatus() {
-  const pane = model.panes.find((item) => item.pane_id === model.attention?.pane);
-  const live = taskStatus(pane);
-  return live !== 'unknown' ? live : statusKey(model.attention?.status);
-}
-
-function attentionDetail(status, pane, paneId) {
-  let detail = status === 'blocked'
-    ? '智能体正在等待你的交互输入。'
-    : status === 'done'
-      ? '最近任务已完成，可查看输出或继续发送后续任务。'
-      : status === 'working'
-        ? '智能体正在处理任务，下面显示最近的窗格输出。'
-        : '从通知打开的目标已准备好查看和操作。';
-  if (paneId && !pane) detail += ' 该窗格可能已经关闭，请刷新状态后重试。';
-  return detail;
-}
-
-function syncMobileAttentionNav() {
-  const button = $('mobile-attention');
-  const nav = document.querySelector('.mobile-actions');
-  const visible = Boolean(model.attention);
-  if (button) button.hidden = !visible;
-  nav?.classList.toggle('has-attention', visible);
-}
-
-function renderAttention() {
-  const attention = model.attention;
-  const tab = $('tab-attention');
-  syncMobileAttentionNav();
-  if (!attention) {
-    if (tab) tab.hidden = true;
-    $('attention-view')?.removeAttribute('data-status');
-    return;
-  }
-  const paneIndex = model.panes.findIndex((item) => item.pane_id === attention.pane);
-  const pane = paneIndex >= 0 ? model.panes[paneIndex] : undefined;
-  if (tab) {
-    tab.hidden = false;
-    const badge = $('attention-tab-badge');
-    if (badge) badge.textContent = attentionStatus() === 'done' ? '✓' : '!';
-  }
-  const status = attentionStatus();
-  const attentionView = $('attention-view');
-  if (attentionView) attentionView.dataset.status = status || 'unknown';
-  const outputBlock = $('attention-output-block');
-  const controlHeading = $('attention-control-heading');
-  if (attentionView && outputBlock && controlHeading && outputBlock.nextElementSibling !== controlHeading) {
-    attentionView.insertBefore(outputBlock, controlHeading);
-  }
-  const summaryIcon = $('attention-summary')?.querySelector('.attention-summary-icon');
-  if (summaryIcon) {
-    summaryIcon.textContent = status === 'done' ? '✓' : '!';
-    summaryIcon.classList.toggle('is-done', status === 'done');
-  }
-  const statusNode = $('attention-status');
-  if (statusNode) {
-    statusNode.textContent = statusLabel(status);
-    statusNode.dataset.status = status || 'unknown';
-  }
-  const heading = $('attention-heading');
-  if (heading) heading.textContent = status === 'blocked' ? '需要介入' : status === 'done' ? '任务已完成' : statusLabel(status);
-  const agent = pane ? paneIdentity(pane, paneIndex) : attention.agent || 'Herdr 会话';
-  const detail = attentionDetail(status, pane, attention.pane);
-  if ($('attention-agent')) $('attention-agent').textContent = agent;
-  if ($('attention-detail')) $('attention-detail').textContent = detail;
-  if ($('attention-pane')) $('attention-pane').textContent = pane ? paneDisplayName(pane, paneIndex) : attention.agent || '未提供';
-  if ($('attention-workspace')) {
-    const workspaceId = pane?.workspace_id || attention.workspace;
-    const workspace = model.workspaces.find((item) => (item.workspace_id || item.id) === workspaceId);
-    $('attention-workspace').textContent = workspace?.label || workspace?.name || workspaceId || '未提供';
-  }
-  const focus = $('attention-focus-button');
-  if (focus) focus.disabled = !model.connected || model.focusBusy || !attention.pane || !model.panes.some((pane) => pane.pane_id === attention.pane);
-  renderOutput();
 }
 
 function renderFocus() {
   const list = $('focus-list');
   renderWorkspaces();
-  if (!model.panes.length) {
-    list.innerHTML = '<div class="empty-state">暂无可聚焦的窗格</div>';
-    renderPaneSelect();
-    return;
-  }
-  list.innerHTML = model.panes.map((pane, index) => {
+  const content = model.panes.map((pane, index) => {
     const id = pane.pane_id || '';
     const active = id === model.snapshot?.focused_pane_id;
     return `<div class="focus-item"><div><strong>${escapeHtml(paneDisplayName(pane, index))}</strong><small>${escapeHtml(paneLocation(pane, index))} · ${escapeHtml(statusLabel(taskStatus(pane)))}</small></div><button type="button" data-focus-pane="${escapeHtml(id)}" ${active || model.focusBusy || !model.connected ? 'disabled' : ''}>${active ? '电脑正在显示' : model.focusBusy ? '处理中…' : '在电脑中打开'}</button></div>`;
   }).join('');
-  renderPaneSelect();
+  updateList(list, content || '<div class="empty-state">暂无任务</div>', 'data-focus-pane', $('focus-view').querySelector('[data-close]'));
 }
 
 function renderWorkspaces() {
   const list = $('workspace-list');
-  if (!list) return;
-  if (!model.workspaces.length) { list.innerHTML = '<div class="empty-state">暂无可聚焦的工作区</div>'; return; }
   const focused = model.snapshot?.focused_workspace_id;
-  list.innerHTML = model.workspaces.map((workspace, index) => {
+  const content = model.workspaces.map((workspace, index) => {
     const id = workspace.workspace_id || workspace.id || '';
     const label = workspace.label || workspace.name || `工作区 ${index + 1}`;
     const active = id === focused;
-    return `<div class="focus-item"><div><strong>${escapeHtml(label)}</strong><small>${workspace.pane_count ?? workspace.panes?.length ?? 0} 个任务</small></div><button type="button" data-focus-workspace="${escapeHtml(id)}" ${active || model.focusBusy || !model.connected ? 'disabled' : ''}>${active ? '电脑正在显示' : model.focusBusy ? '处理中…' : '在电脑中打开'}</button></div>`;
+    const count = workspace.pane_count ?? workspace.panes?.length ?? model.panes.filter((pane) => pane.workspace_id === id).length;
+    return `<div class="focus-item"><div><strong>${escapeHtml(label)}</strong><small>${escapeHtml(count)} 个任务</small></div><button type="button" data-focus-workspace="${escapeHtml(id)}" ${!id || active || model.focusBusy || !model.connected ? 'disabled' : ''}>${active ? '电脑正在显示' : model.focusBusy ? '处理中…' : '在电脑中打开'}</button></div>`;
   }).join('');
+  updateList(list, content || '<div class="empty-state">暂无工作区</div>', 'data-focus-workspace', $('focus-view').querySelector('[data-close]'));
 }
 
 function render(data, { cached = false } = {}) {
   const body = data && typeof data === 'object' ? data : {};
   const snapshot = body.snapshot && typeof body.snapshot === 'object' ? body.snapshot : body;
+  const firstSnapshot = !model.snapshot;
+  const previous = selectedTask();
+  const wasBlocked = previous && taskStatus(previous) === 'blocked';
   model.snapshot = { ...snapshot, ...body };
   model.cachedState = offlineSafeState(body);
   // A cached render must not refresh the cache timestamp: repeatedly opening
   // the page while offline should eventually expire old state instead of
   // extending its lifetime forever.
   if (!cached) saveCachedState(body);
-  model.panes = Array.isArray(body.panes || snapshot.panes) ? (body.panes || snapshot.panes) : [];
+  model.panes = Array.isArray(body.panes || snapshot.panes) ? (body.panes || snapshot.panes).filter((pane) => pane?.pane_id) : [];
   model.workspaces = Array.isArray(body.workspaces || snapshot.workspaces) ? (body.workspaces || snapshot.workspaces) : [];
-  const focusedPaneId = body.focused_pane_id || snapshot.focused_pane_id;
-  const attentionPane = model.attention?.pane;
-  // Never redirect an open reply form to a different pane when its target closes.
-  if (!model.selectedPane && !(model.activeView === 'attention' && model.attention)) {
-    model.selectedPane = attentionPane || model.panes.find((pane) => taskStatus(pane) === 'blocked')?.pane_id || focusedPaneId || model.panes[0]?.pane_id || '';
+  // Notifications always take precedence, including missing or closed targets.
+  // Never redirect an open form to a different task as the list changes.
+  if (firstSnapshot) {
+    const link = parseDeepLink(window.location.search);
+    const targetsTask = link.view === 'attention' || link.view === 'output'
+      || (link.view !== 'focus' && new URLSearchParams(window.location.search).has('pane'));
+    model.deepLink = link.hasContext || targetsTask ? { ...link, targetsTask } : null;
+    const last = hasSessionMarker() && storageGet(LAST_TASK_KEY);
+    if (targetsTask) {
+      model.selectedPane = link.pane;
+      model.rememberOnReconnect = cached;
+    } else if (last && model.panes.some((pane) => pane.pane_id === last)) model.selectedPane = last;
   }
-  const now = new Date();
-  if (!cached) model.lastSyncAt = Date.now();
-  const generated = Date.parse(body.generated_at || '');
-  const shownAt = Number.isFinite(generated) ? new Date(generated) : now;
-  $('updated-at').textContent = cached
-    ? `缓存于 ${shownAt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`
-    : `更新于 ${now.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`;
-  $('updated-at').dateTime = shownAt.toISOString();
-  renderFocus();
-  renderOutput();
-  renderAttention();
-  // State arrives asynchronously while the shell may still be hidden. Queue
-  // the mobile overlap check after each render so the first visible layout is
-  // protected even when the initial boot request resolves late.
-  if (model.authenticated) scheduleMobileNavProtection();
+  if (!model.selectedPane && !model.deepLink?.targetsTask) {
+    const focused = model.panes.find((pane) => pane.pane_id === model.snapshot.focused_pane_id);
+    model.selectedPane = model.panes.find((pane) => taskStatus(pane) === 'blocked')?.pane_id
+      || focused?.pane_id || model.panes[0]?.pane_id || '';
+  }
+  const current = selectedTask();
+  if (!wasBlocked) model.reminderDismissed = false;
+  if (!cached) {
+    // A background state poll in an older tab must not overwrite a newer choice.
+    if ((!previous || model.rememberOnReconnect) && current) storageSet(LAST_TASK_KEY, current.pane_id);
+    model.rememberOnReconnect = false;
+    model.lastSyncAt = Date.now();
+  }
 }
 
 async function refreshState({ quiet = false } = {}) {
@@ -924,6 +816,8 @@ async function refreshState({ quiet = false } = {}) {
   const request = { controller: new AbortController(), promise: null };
   const current = () => generation === model.sessionGeneration && model.stateRequest === request;
   model.stateRequest = request;
+  // A half-open connection after the phone wakes must not lock the composer.
+  const timeout = setTimeout(() => request.controller.abort(), 10_000);
   request.promise = (async () => {
     try {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -933,13 +827,25 @@ async function refreshState({ quiet = false } = {}) {
       }
       const data = await api('/api/state', { signal: request.controller.signal });
       if (!current()) return null;
+      request.controller.signal.throwIfAborted();
       if (navigator.onLine === false) throw Object.assign(new Error('offline'), { code: 'offline' });
+      const needsOutput = !model.connected || !selectedTask();
       render(data);
-      model.stale = false;
+      if (!model.authenticated) {
+        setSessionMarker(true);
+        setAuthenticated(true);
+      }
       setConnection(true);
-      if (model.applyDeepLinkOnSync && model.authenticated) {
-        model.applyDeepLinkOnSync = false;
-        applyDeepLink();
+      if (!model.liveSession) {
+        model.liveSession = true;
+        if (!model.stream) connectStream();
+        void loadOwnerDiagnostics();
+        showLinkedWorkspace();
+      }
+      if (needsOutput && canFollowOutput(model.selectedPane)) {
+        // A 404 can outlive a state snapshot. Avoid an immediate retry loop.
+        if (model.outputError) scheduleOutputRefresh(model.selectedPane, 15_000);
+        else void loadPaneOutput({ quiet: true });
       }
       return data;
     } catch (error) {
@@ -949,13 +855,14 @@ async function refreshState({ quiet = false } = {}) {
         throw error;
       }
       const reason = error.code === 'offline'
-        ? '当前设备离线，显示最近一次状态；恢复网络后将自动同步。'
+        ? '当前设备离线，显示上次状态。恢复网络后将自动同步。'
         : '暂时无法连接桥接服务，可能被 VPN 或防火墙拦截。';
       setConnection(false, reason);
       if (model.authenticated && navigator.onLine !== false && !document.hidden) scheduleStateRefresh(5_000);
       if (!quiet && error.status !== 401 && error.code !== 'offline') showToast(statusErrorMessage(error, '无法读取 Herdr 状态'));
       throw error;
     } finally {
+      clearTimeout(timeout);
       if (current()) $('refresh-button')?.classList.remove('is-spinning');
     }
   })();
@@ -995,26 +902,24 @@ function resetSession() {
   // whose bodies or continuations had already arrived before cancellation.
   model.sessionGeneration += 1;
   cancelStateRequest();
-  invalidateOutputRequest();
+  clearOutput();
   closeStream();
   cancelStreamResync();
   model.streamGeneration = '';
   model.streamReset = false;
+  model.liveSession = false;
+  model.retryStartup = false;
   model.snapshot = null;
   model.panes = [];
   model.workspaces = [];
   model.selectedPane = '';
+  model.rememberOnReconnect = false;
   model.draftPane = '';
   model.drafts.clear();
   model.taskFilter = 'all';
-  model.outputPaused = false;
-  model.outputReadAt = 0;
-  model.output = '';
-  model.outputPlain = '';
-  model.outputPaneId = '';
-  model.outputError = '';
-  model.attention = null;
-  model.applyDeepLinkOnSync = false;
+  model.deepLink = null;
+  model.reminderDismissed = false;
+  $('task-search').value = '';
   model.cachedState = null;
   model.lastSyncAt = 0;
   model.focusBusy = false;
@@ -1030,8 +935,19 @@ function resetSession() {
   storageRemove(CACHE_KEY);
   setAuthenticated(false);
   setConnection(false);
-  renderOutput();
-  renderAttention();
+}
+
+// Call only after checking this response still belongs to the active session.
+function handleExpiredSession(error) {
+  if (error.status !== 401) return false;
+  resetSession();
+  $('login-error').textContent = statusErrorMessage(error);
+  return true;
+}
+
+function recheckMissingTask(error, paneId) {
+  if (error.status !== 404 && error.payload?.error?.code !== 'pane_not_found') return;
+  if (model.selectedPane === paneId && model.connected) revalidateState('正在确认当前任务是否可用…');
 }
 
 function scheduleStateRefresh(delay = STATE_DEBOUNCE_MS) {
@@ -1047,7 +963,6 @@ function scheduleStateRefresh(delay = STATE_DEBOUNCE_MS) {
 function canFollowOutput(paneId) {
   return paneId && paneId === model.selectedPane && model.authenticated && model.connected
     && !document.hidden && !model.outputPaused && !model.outputLoading
-    && ['output', 'attention'].includes(model.activeView)
     && model.panes.some((pane) => pane.pane_id === paneId);
 }
 
@@ -1058,7 +973,7 @@ function scheduleOutputRefresh(paneId, delay = 420) {
   clearTimeout(model.outputRefreshTimer);
   model.outputRefreshTimer = setTimeout(() => {
     model.outputRefreshTimer = null;
-    if (canFollowOutput(paneId)) void loadPaneOutput(paneId, { view: model.activeView, quiet: true });
+    if (canFollowOutput(paneId)) void loadPaneOutput({ quiet: true });
   }, delay);
 }
 
@@ -1107,7 +1022,10 @@ function connectStream() {
     if (generation === model.sessionGeneration && model.stream === stream && model.authenticated) handler(event);
   };
   stream.onopen = guard(() => { model.streamRetryCount = 0; clearTimeout(model.retryTimer); });
-  stream.onerror = guard(() => { setConnection(false, '实时连接已断开，正在重试；请检查 VPN 是否允许局域网。'); scheduleStateRefresh(0); scheduleStreamRetry(); });
+  stream.onerror = guard(() => {
+    revalidateState('实时连接已断开，正在重试。请检查 VPN 是否允许局域网。');
+    scheduleStreamRetry();
+  });
   stream.onmessage = guard(handleStreamEvent);
   stream.addEventListener('ready', guard(handleStreamReady));
   stream.addEventListener('resync_required', guard(handleStreamResync));
@@ -1117,7 +1035,7 @@ function connectStream() {
 }
 
 function handleStreamReady(event) {
-  if (!model.connected) scheduleStateRefresh(0);
+  if (!model.connected && !model.stateRequest) scheduleStateRefresh(0);
   try {
     const payload = JSON.parse(event.data || '{}');
     const context = payload.context && typeof payload.context === 'object' ? payload.context : {};
@@ -1127,7 +1045,6 @@ function handleStreamReady(event) {
 }
 
 function handleStreamResync(event) {
-  model.stale = true;
   let reason = '实时连接需要重新同步';
   try {
     const payload = JSON.parse(event.data || '{}');
@@ -1136,7 +1053,7 @@ function handleStreamResync(event) {
   } catch { /* use the safe default */ }
   announce(reason);
   showToast(reason);
-  scheduleStateRefresh(0);
+  revalidateState(reason);
   if (!model.streamResyncing) {
     model.streamResyncing = true;
     model.streamReset = true;
@@ -1160,14 +1077,6 @@ function handleStreamEvent(event) {
     // authoritative snapshot and keeps terminal output out of notifications.
     scheduleStateRefresh(STATE_DEBOUNCE_MS);
     const context = payload.context && typeof payload.context === 'object' ? payload.context : payload;
-    if (model.attention && context.pane_id && context.pane_id === model.attention.pane) {
-      const nextStatus = eventName === 'pane_agent_detected'
-        ? (context.final_status || context.agent_status)
-        : (context.agent_status || context.final_status);
-      if (nextStatus) model.attention.status = statusKey(nextStatus);
-      if (context.agent || context.display_agent) model.attention.agent = context.agent || context.display_agent;
-      renderAttention();
-    }
     const currentStatus = statusKey(context.agent_status || context.final_status);
     const finalStatus = statusKey(context.final_status || context.agent_status);
     if (['pane_output_changed', 'pane_agent_status_changed', 'pane_agent_detected'].includes(eventName)) {
@@ -1200,14 +1109,7 @@ async function login(event) {
     $('pairing-code').value = '';
     setSessionMarker(true);
     setAuthenticated(true);
-    // If this first sync is interrupted by going offline, the next valid
-    // snapshot must still restore the pane carried by a notification URL.
-    model.applyDeepLinkOnSync = true;
-    const data = await refreshState({ quiet: true });
-    if (generation !== model.sessionGeneration || !data) return;
-    connectStream();
-    void loadOwnerDiagnostics();
-    scheduleMobileNavProtection();
+    await refreshState({ quiet: true });
   } catch (error) {
     if (model.authRequest !== operation) return;
     // A successful token exchange can still be followed by an unavailable
@@ -1259,8 +1161,9 @@ async function focusPane(id) {
     await refreshState({ quiet: true });
     if (generation !== model.sessionGeneration) return;
     showToast('已在电脑中打开');
-    returnToOverviewAfterAction();
-  } catch (error) { if (generation === model.sessionGeneration) showToast(controlErrorMessage(error, '在电脑中打开失败')); }
+  } catch (error) {
+    if (generation === model.sessionGeneration && !handleExpiredSession(error)) showToast(controlErrorMessage(error, '在电脑中打开失败'));
+  }
   finally { if (generation === model.sessionGeneration) { model.focusBusy = false; renderFocus(); } }
 }
 
@@ -1277,46 +1180,17 @@ async function focusWorkspace(id) {
     await refreshState({ quiet: true });
     if (generation !== model.sessionGeneration) return;
     showToast('已在电脑中打开工作区');
-  } catch (error) { if (generation === model.sessionGeneration) showToast(statusErrorMessage(error, '打开工作区失败')); }
+  } catch (error) {
+    if (generation === model.sessionGeneration && !handleExpiredSession(error)) showToast(statusErrorMessage(error, '打开工作区失败'));
+  }
   finally { if (generation === model.sessionGeneration) { model.focusBusy = false; renderFocus(); } }
 }
 
-async function loadPaneOutput(id = model.selectedPane, { view = 'output', quiet = false } = {}) {
+async function loadPaneOutput({ quiet = false } = {}) {
+  const id = model.selectedPane;
+  if (!model.authenticated || !model.connected || !selectedTask()) return false;
   invalidateOutputRequest();
-  // An attention refresh is always scoped to the pane carried by the
-  // notification. Ignore a stale selector value if a user changed panes in
-  // the general output view just before returning here.
-  if (view === 'attention' && model.attention?.pane) id = model.attention.pane;
-  if (!id) {
-    model.outputPaneId = '';
-    model.output = '';
-    model.outputPlain = '';
-    if (view === 'attention') {
-      model.outputLoading = false;
-      model.outputError = '通知没有提供可读取的窗格。';
-      renderOutput();
-    } else showToast('请先选择窗格');
-    return false;
-  }
-  if (!model.connected) {
-    model.outputPaneId = id;
-    model.output = '';
-    model.outputPlain = '';
-    model.outputLoading = false;
-    model.outputError = '当前离线，恢复连接后才能读取输出。';
-    renderOutput();
-    if (!quiet) showToast(model.outputError);
-    return false;
-  }
-  model.selectedPane = id;
-  if (model.outputPaneId !== id) {
-    model.outputPaneId = id;
-    model.outputPaused = false;
-    model.outputReadAt = 0;
-    model.output = '';
-    model.outputPlain = '';
-    document.querySelectorAll('.output-console, .output-preview').forEach((node) => outputScrollState.set(node, true));
-  }
+  model.outputPaneId = id;
   model.outputError = '';
   model.outputLoading = true;
   const requestId = model.outputRequest;
@@ -1335,16 +1209,10 @@ async function loadPaneOutput(id = model.selectedPane, { view = 'output', quiet 
     return true;
   } catch (error) {
     if (requestId !== model.outputRequest) return false;
-    if (error.status === 401) {
-      resetSession();
-      $('login-error').textContent = '登录已过期，请重新配对或使用访问令牌。';
-      return false;
-    }
-    model.outputError = error.status === 404
-      ? '该窗格可能已关闭或当前不可访问。'
-      : statusErrorMessage(error, '读取失败，请稍后重试。');
-    if (error.status === 404) scheduleStateRefresh(0);
-    if (view === 'output' && !quiet) showToast(statusErrorMessage(error, '无法读取窗格输出'));
+    if (handleExpiredSession(error)) return false;
+    model.outputError = statusErrorMessage(error, '读取失败，请稍后重试。');
+    recheckMissingTask(error, id);
+    if (!quiet) showToast(statusErrorMessage(error, '无法读取输出'));
     return false;
   } finally {
     clearTimeout(timeout);
@@ -1358,33 +1226,19 @@ async function loadPaneOutput(id = model.selectedPane, { view = 'output', quiet 
   }
 }
 
-function byteLength(value) {
-  try { return new TextEncoder().encode(String(value || '')).length; } catch { return String(value || '').length; }
-}
-
-function truncateUtf8(value, maxBytes) {
-  const input = String(value || '');
-  const limit = Math.max(0, Number(maxBytes) || 0);
-  if (byteLength(input) <= limit) return input;
-  let result = '';
-  for (const character of input) {
-    const next = result + character;
-    if (byteLength(next) > limit) break;
-    result = next;
-  }
-  return result;
-}
-
+// encodeInto stops at a complete code point, even for a very large paste.
+const encoder = new TextEncoder();
 function enforceByteLimit(field) {
-  if (!field) return;
-  const max = Number(field.dataset.maxBytes);
-  if (!Number.isFinite(max) || max <= 0) return;
-  const limited = truncateUtf8(field.value, max);
-  if (limited !== field.value) {
-    field.value = limited;
-    announce(`输入已限制为 ${max.toLocaleString('zh-CN')} 字节`, field.id === 'prompt-text' ? 'output-status-announcer' : 'output-console-announcer');
+  if (!field.value) return 0;
+  const limit = Number(field.dataset.maxBytes);
+  const buffer = new Uint8Array(Math.min(limit, field.value.length * 3));
+  const { read, written } = encoder.encodeInto(field.value, buffer);
+  if (read < field.value.length) {
+    field.value = field.value.slice(0, read);
+    const error = field.id === 'input-text' ? 'input-error' : 'prompt-error';
+    $(error).textContent = `内容超出 ${limit.toLocaleString('zh-CN')} 字节，已截断，请核对后再发送。`;
   }
-  field.dataset.byteLength = String(byteLength(field.value));
+  return written;
 }
 
 function updateReplyActions() {
@@ -1397,11 +1251,12 @@ function updateReplyActions() {
 function updateControlCounts() {
   const prompt = $('prompt-text');
   const input = $('input-text');
-  enforceByteLimit(prompt);
-  enforceByteLimit(input);
+  const promptBytes = enforceByteLimit(prompt);
+  const inputBytes = enforceByteLimit(input);
   updateReplyActions();
-  if (prompt && $('prompt-count')) $('prompt-count').textContent = `${byteLength(prompt.value).toLocaleString('zh-CN')} / 32K`;
-  if (input && $('input-count')) $('input-count').textContent = `${byteLength(input.value).toLocaleString('zh-CN')} / 8K`;
+  $('prompt-count').textContent = `${promptBytes.toLocaleString('zh-CN')} / ${Number(prompt.dataset.maxBytes).toLocaleString('zh-CN')} 字节`;
+  $('input-count').hidden = inputBytes < Number(input.dataset.maxBytes) * 0.8;
+  $('input-count').textContent = `${inputBytes.toLocaleString('zh-CN')} / ${Number(input.dataset.maxBytes).toLocaleString('zh-CN')}`;
 }
 
 function clearControlError(id) {
@@ -1409,22 +1264,25 @@ function clearControlError(id) {
   if (node) node.textContent = '';
 }
 
-// The two forms move between panels. Their contents belong to a pane, never
-// to the shared DOM nodes or to persistent browser storage.
+// Drafts stay in page memory and belong to their original pane.
 function syncDraftTarget(paneId) {
   if (model.draftPane === paneId) return;
   const input = $('input-text');
   const prompt = $('prompt-text');
   if (model.draftPane && (input.value || prompt.value)) {
-    model.drafts.set(model.draftPane, { input: input.value, prompt: prompt.value });
+    model.drafts.set(model.draftPane, {
+      input: input.value, prompt: prompt.value,
+      inputError: input.value && $('input-error').textContent,
+      promptError: prompt.value && $('prompt-error').textContent,
+    });
   }
   const draft = model.drafts.get(paneId);
   model.drafts.delete(paneId);
   model.draftPane = paneId;
   input.value = draft?.input || '';
   prompt.value = draft?.prompt || '';
-  clearControlError('input-error');
-  clearControlError('prompt-error');
+  $('input-error').textContent = draft?.inputError || '';
+  $('prompt-error').textContent = draft?.promptError || '';
   updateControlCounts();
 }
 
@@ -1444,14 +1302,14 @@ function finishSubmission(paneId, field, text) {
 function controlErrorMessage(error, fallback) {
   const code = error?.payload?.error?.code;
   const messages = {
-    agent_blocked: '该智能体正等待交互，请使用下面的终端输入。',
-    agent_not_ready: '该窗格中的智能体尚未准备好接收任务。',
+    agent_blocked: '该智能体正等待交互，请返回会话直接回复。',
+    agent_not_ready: '该智能体尚未准备好接收任务。',
     agent_not_found: '找不到该智能体，请刷新状态后重试。',
-    pane_not_found: '找不到该窗格，请刷新状态后重试。',
+    pane_not_found: '找不到该任务，请刷新状态后重试。',
     invalid_key: '该按键不受支持。',
     empty_agent_prompt: '请输入任务内容。',
     pane_send_failed: '终端暂时无法接收输入。',
-    control_in_flight: '该窗格已有操作正在处理，请稍候。',
+    control_in_flight: '该任务已有操作正在处理，请稍候。',
     control_capacity: '当前操作较多，请稍后重试。',
     csrf_failed: '安全校验已失效，请刷新页面后重试。',
   };
@@ -1462,6 +1320,7 @@ async function sendAgentPrompt(event) {
   event.preventDefault();
   if (model.controlBusy) return;
   const generation = model.sessionGeneration;
+  const promptOpenCount = model.promptOpenCount;
   const paneId = model.selectedPane;
   const text = $('prompt-text')?.value || '';
   clearControlError('prompt-error');
@@ -1476,22 +1335,25 @@ async function sendAgentPrompt(event) {
   button.dataset.busy = 'true';
   button.classList.add('is-loading');
   model.controlBusy = true;
-  renderPaneSelect();
+  renderControlAvailability(selectedTask());
   try {
     await api('/api/control/prompt', { method: 'POST', body: JSON.stringify({ pane_id: paneId, text }) });
     if (generation !== model.sessionGeneration) return;
     finishSubmission(paneId, 'prompt', text);
+    if (promptOpenCount === model.promptOpenCount && model.selectedPane === paneId && !$('prompt-text').value && $('new-task').open) $('new-task').close();
     showToast(`任务已发送到 ${name}`);
   } catch (error) {
-    if (generation !== model.sessionGeneration) return;
-    if (paneId === model.selectedPane) $('prompt-error').textContent = controlErrorMessage(error, '任务发送失败');
-    else showToast(`${name} 任务发送失败`);
+    if (generation !== model.sessionGeneration || handleExpiredSession(error)) return;
+    recheckMissingTask(error, paneId);
+    const message = controlErrorMessage(error, '任务发送失败');
+    if (promptOpenCount === model.promptOpenCount && paneId === model.selectedPane && $('new-task').open) $('prompt-error').textContent = message;
+    else showToast(`${name} 任务发送失败。${message}`);
   } finally {
     if (generation === model.sessionGeneration) {
       model.controlBusy = false;
       button.dataset.busy = 'false';
       button.classList.remove('is-loading');
-      renderPaneSelect();
+      renderControlAvailability(selectedTask());
     }
   }
 }
@@ -1515,7 +1377,7 @@ async function sendPaneInput(button) {
   if (['ctrl+c', 'ctrl+d', 'ctrl+z'].includes(key) && typeof window.confirm === 'function' && !window.confirm(`向“${name}”发送 ${key}？`)) return;
   button.classList.add('is-loading');
   model.controlBusy = true;
-  renderPaneSelect();
+  renderControlAvailability(selectedTask());
   try {
     await api('/api/control/input', { method: 'POST', body: JSON.stringify({ pane_id: paneId, text, keys }) });
     if (generation !== model.sessionGeneration) return;
@@ -1523,249 +1385,44 @@ async function sendPaneInput(button) {
     const result = reply ? '回复已发送' : key ? `已发送 ${key === 'enter' ? '回车' : key}` : '文字已输入，尚未回车';
     showToast(paneId === model.selectedPane ? result : `${name} · ${result}`);
   } catch (error) {
-    if (generation !== model.sessionGeneration) return;
+    if (generation !== model.sessionGeneration || handleExpiredSession(error)) return;
+    recheckMissingTask(error, paneId);
     if (paneId === model.selectedPane) $('input-error').textContent = controlErrorMessage(error, '输入发送失败');
     else showToast(`${name} 输入发送失败`);
   } finally {
     if (generation === model.sessionGeneration) {
       model.controlBusy = false;
       button.classList.remove('is-loading');
-      renderPaneSelect();
+      renderControlAvailability(selectedTask());
     }
   }
 }
 
-function mountControlSurface(view) {
-  const surface = $('control-surface');
-  if (!surface) return;
-  const destination = view === 'attention' ? $('attention-control-slot')
-    : view === 'output' ? $('output-control-slot') : $('control-surface-home');
-  if (destination && surface.parentElement !== destination) destination.appendChild(surface);
-}
-
-function setTerminalTools(active) {
-  for (const kind of ['output', 'input']) {
-    const open = active === kind;
-    $(`${kind}-tools-toggle`).setAttribute('aria-expanded', String(open));
-    $('app-shell').classList.toggle(`show-${kind}-tools`, open);
+function setKeypad(open) {
+  $('terminal-keys').hidden = !open;
+  if (open) $('terminal-keys').focus({ preventScroll: true });
+  for (const id of ['input-tools-toggle', 'attention-keys']) {
+    $(id).setAttribute('aria-expanded', String(open));
   }
-  $('terminal-keys').open = active === 'input';
-  $('new-task').open = false;
-  $('control-surface').scrollTop = 0;
 }
 
-function clearAttentionDeepLink() {
-  if (typeof window.history?.replaceState !== 'function') return;
+function clearDeepLink() {
+  if (!model.deepLink) return;
+  model.deepLink = null;
   const url = new URL(window.location.href);
   for (const key of ['view', 'pane', 'workspace', 'event', 'status', 'agent']) url.searchParams.delete(key);
-  const next = `${url.pathname}${url.search}${url.hash}`;
-  window.history.replaceState(window.history.state, '', next || '/');
-  model.deepLink = null;
+  window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
 }
 
-function returnToOverviewAfterAction(message = '') {
-  if (model.activeView !== 'attention') return;
-  clearAttentionDeepLink();
-  switchView('overview');
-  if (message) showToast(message);
-}
-
-function dismissAttention() {
-  model.attention = null;
-  clearAttentionDeepLink();
-  renderAttention();
-  switchView('overview');
-  announce('提醒已收起');
-  showToast('提醒已收起');
-}
-
-/**
- * Restore the notification's pane before showing the action panel. The
- * output buffer is intentionally shared between views, so a user who visited
- * another pane in "最近输出" could otherwise see (and reply to) the wrong
- * session when returning to a notification deep link.
- */
-function enterAttentionTarget() {
-  const target = typeof model.attention?.pane === 'string' ? model.attention.pane : '';
-  if (!target) return;
-  const paneChanged = model.selectedPane !== target;
-  const outputChanged = model.outputPaneId !== target;
-  if (!paneChanged && !outputChanged) return;
-
-  model.selectedPane = target;
-  model.output = '';
-  model.outputPlain = '';
-  model.outputError = '';
-  model.outputLoading = false;
-  document.querySelectorAll('.output-console, .output-preview').forEach((node) => outputScrollState.set(node, true));
-  renderPaneSelect();
-  // loadPaneOutput records outputPaneId before its first render, preventing
-  // the attention renderer from observing a transient pane mismatch.
-  void loadPaneOutput(target, { view: 'attention' });
-}
-
-function switchView(view, { focusHeading = true } = {}) {
-  const requested = ['overview', 'output', 'focus', 'control', 'attention'].includes(view) ? view : 'overview';
-  if (requested === 'attention' && !model.attention) return switchView('overview');
-  const previousView = model.activeView;
-  model.activeView = requested;
-  $('app-shell').dataset.panel = requested;
-  const terminal = requested === 'output' || requested === 'attention';
-  $('app-shell').classList.toggle('terminal-mode', terminal);
-  if (previousView !== requested) setTerminalTools(null);
-  clearTimeout(model.outputRefreshTimer);
-  model.outputRefreshTimer = null;
-  mountControlSurface(requested);
-  if (requested === 'attention') {
-    const tab = $('tab-attention');
-    if (tab) tab.hidden = false;
-    enterAttentionTarget();
+function showLinkedWorkspace() {
+  const link = model.deepLink;
+  if (!link?.workspace || link.targetsTask) return;
+  const target = [...document.querySelectorAll('[data-focus-workspace]')]
+    .find((button) => button.dataset.focusWorkspace === link.workspace);
+  if (target) {
+    panels.open('focus-view');
+    target.scrollIntoView({ block: 'center' });
   }
-  if (requested === 'output' && model.selectedPane && model.outputPaneId !== model.selectedPane && !model.outputLoading) {
-    void loadPaneOutput(model.selectedPane, { view: 'output', quiet: true });
-  }
-  document.querySelectorAll('.tab').forEach((tab) => {
-    const active = tab.dataset.view === requested;
-    tab.classList.toggle('is-active', active);
-    tab.setAttribute('aria-selected', String(active));
-    tab.tabIndex = active ? 0 : -1;
-  });
-  document.querySelectorAll('.quick-action[data-view]').forEach((button) => {
-    button.classList.toggle('is-active', button.dataset.view === requested);
-  });
-  document.querySelectorAll('.mobile-actions [data-view]').forEach((button) => {
-    const active = button.dataset.view === requested;
-    button.classList.toggle('is-active', active);
-    if (active) button.setAttribute('aria-current', 'page');
-    else button.removeAttribute('aria-current');
-  });
-  document.querySelectorAll('.view').forEach((panel) => {
-    const active = panel.id === `${requested}-view`;
-    panel.classList.toggle('is-hidden', !active);
-    panel.hidden = !active;
-    panel.tabIndex = active ? 0 : -1;
-  });
-  // Attention locks the shared target; leaving that view must unlock it even
-  // when no new state or output request is needed for the next panel.
-  renderPaneSelect();
-  if (terminal) {
-    const consoleNode = $(requested === 'attention' ? 'attention-output-console' : 'output-console');
-    if (!model.outputPaused) consoleNode.scrollTop = consoleNode.scrollHeight;
-    scheduleOutputRefresh(model.selectedPane, 0);
-  }
-  // Terminal panels fill the viewport, with their own scrolling output.
-  if (previousView !== requested && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 599px)').matches) {
-    const panel = requested === 'control' ? $('pane-context') : $(`${requested}-view`);
-    if (panel && typeof window.scrollTo === 'function') {
-        const top = terminal || requested === 'overview' ? 0 : Math.max(0, panel.getBoundingClientRect().top + window.scrollY - 12);
-      window.scrollTo({ top, behavior: 'auto' });
-    }
-  }
-  if (requested === 'attention' && focusHeading) {
-      const heading = $('agent-heading');
-    if (heading) {
-      heading.setAttribute('tabindex', '-1');
-      const generation = model.sessionGeneration;
-      queueMicrotask(() => {
-        if (generation === model.sessionGeneration && model.activeView === 'attention' && model.authenticated) heading.focus({ preventScroll: true });
-      });
-    }
-  }
-  // The active panel can change height when its controls are mounted (for
-  // example when the attention surface moves into its action slot). Recheck
-  // after the DOM mutation so a short mobile viewport is not covered by the
-  // fixed action bar on the first paint.
-  if (model.authenticated) scheduleMobileNavProtection();
-}
-
-function currentPageScrollTop() {
-  const values = [
-    typeof window.scrollY === 'number' ? window.scrollY : NaN,
-    document.scrollingElement?.scrollTop,
-    document.documentElement?.scrollTop,
-    document.body?.scrollTop,
-  ];
-  return values.find((value) => Number.isFinite(value) && value > 0) || 0;
-}
-
-function scrollPageTo(top) {
-  const target = Math.max(0, Number(top) || 0);
-  let moved = false;
-  if (typeof window.scrollTo === 'function') {
-    try {
-      window.scrollTo({ top: target, behavior: 'auto' });
-      moved = Math.abs(currentPageScrollTop() - target) <= 2;
-    } catch { /* older WebViews only support the positional form */ }
-    if (!moved) {
-      try { window.scrollTo(0, target); } catch { /* fall through to the scroller */ }
-    }
-  }
-  // A few embedded mobile WebViews expose a no-op window.scrollTo while the
-  // document scroller remains writable. Keep the fallback narrow and avoid
-  // touching layout when the browser already moved the page.
-  const scroller = document.scrollingElement || document.documentElement || document.body;
-  if (scroller && Math.abs((scroller.scrollTop || 0) - target) > 2) scroller.scrollTop = target;
-  if (document.body && document.body !== scroller && Math.abs((document.body.scrollTop || 0) - target) > 2) document.body.scrollTop = target;
-}
-
-function protectMobileNavOverlap(view = model.activeView) {
-  if (view === 'output' || view === 'attention') return false;
-  if (typeof window.matchMedia !== 'function' || !window.matchMedia('(max-width: 599px)').matches) return false;
-  const currentScroll = currentPageScrollTop();
-  // Only protect the initial viewport. Background refreshes must not move
-  // someone who is already reading farther down the page.
-  if (currentScroll > 2) return false;
-  const nav = document.querySelector('.mobile-actions');
-  const panel = document.getElementById(`${view}-view`);
-  if (!nav || !panel || panel.hidden) return false;
-  // The first task is actionable; connection details live in a closed
-  // disclosure and must never be used as a scrolling target.
-  const target = panel.querySelector('.task-card') || panel.querySelector('.section-heading, .control-target');
-  if (!target) return false;
-  const navRect = nav.getBoundingClientRect();
-  const targetRect = target.getBoundingClientRect();
-  if (!Number.isFinite(navRect.top) || !Number.isFinite(targetRect.bottom) || navRect.height <= 0 || targetRect.height <= 0) return false;
-  // A task entirely below the viewport can be reached by normal scrolling.
-  // Only correct an actual overlap with the fixed navigation.
-  if (targetRect.top >= navRect.bottom) return false;
-  const limit = navRect.top - 12;
-  const overlap = targetRect.bottom - limit;
-  if (overlap <= 0) return false;
-  scrollPageTo(currentScroll + overlap);
-  return true;
-}
-
-function cancelMobileNavProtection() {
-  clearTimeout(model.mobileNavProtectionTimer);
-  clearTimeout(model.mobileNavProtectionRetryTimer);
-  clearTimeout(model.mobileNavProtectionLateTimer);
-  model.mobileNavProtectionTimer = null;
-  model.mobileNavProtectionRetryTimer = null;
-  model.mobileNavProtectionLateTimer = null;
-  if (model.mobileNavProtectionFrame !== null && typeof window.cancelAnimationFrame === 'function') {
-    window.cancelAnimationFrame(model.mobileNavProtectionFrame);
-  }
-  model.mobileNavProtectionFrame = null;
-}
-
-function scheduleMobileNavProtection() {
-  if (typeof window.setTimeout !== 'function') return;
-  cancelMobileNavProtection();
-  const run = () => {
-    model.mobileNavProtectionFrame = null;
-    protectMobileNavOverlap(model.activeView);
-  };
-  const queueFrame = () => {
-    if (typeof window.requestAnimationFrame === 'function') model.mobileNavProtectionFrame = window.requestAnimationFrame(run);
-    else run();
-  };
-  // Run once on the next paint, then retry after the shell becomes visible and
-  // after mobile browser viewport/scroll restoration settles. This covers
-  // both cached/offline boot and a slow /api/state response.
-  queueFrame();
-  model.mobileNavProtectionTimer = window.setTimeout(queueFrame, 140);
-  model.mobileNavProtectionRetryTimer = window.setTimeout(queueFrame, 420);
-  model.mobileNavProtectionLateTimer = window.setTimeout(queueFrame, 900);
 }
 
 function base64UrlToBytes(value) {
@@ -1775,40 +1432,51 @@ function base64UrlToBytes(value) {
 }
 
 async function enablePush() {
+  if (model.pushBusy || !model.authenticated || !model.connected) return;
+  const generation = model.sessionGeneration;
+  const current = () => generation === model.sessionGeneration && model.authenticated;
   const button = $('push-button');
   if (window.isSecureContext === false) {
     updatePushAvailability();
-    showToast('浏览器提醒需要 HTTPS；当前 HTTP 局域网仍可用于控制台操作');
+    showToast('浏览器提醒需要 HTTPS。当前仍可查看任务和回复。');
     return;
   }
   if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
     updatePushAvailability();
     return;
   }
-  button.disabled = true;
+  model.pushBusy = true;
+  updatePushAvailability();
   try {
     const permission = await Notification.requestPermission();
+    if (!current()) return;
     if (permission !== 'granted') throw new Error('通知权限未开启');
     const keyData = await api('/api/push/key');
+    if (!current()) return;
     if (!keyData.publicKey) throw new Error('服务尚未配置推送密钥');
     const registration = await navigator.serviceWorker.ready;
+    if (!current()) return;
     const existing = await registration.pushManager.getSubscription();
+    if (!current()) return;
     const subscription = existing || await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlToBytes(keyData.publicKey) });
+    if (!current()) return;
     const registered = await api('/api/push/subscriptions', { method: 'POST', body: JSON.stringify(subscription) });
+    if (!current()) return;
     model.pushSubscriptionId = registered.subscription?.id || '';
     model.pushSubscriptionEndpoint = subscription.endpoint;
     restartPushStatus();
     model.ownerDiagnostics = null;
     if ($('diagnostics-details')?.open) void loadOwnerDiagnostics({ force: true });
     button.dataset.enabled = 'true';
-    button.textContent = '提醒已开启';
-    updatePushAvailability();
     showToast('手机提醒已开启');
   } catch (error) {
-    button.disabled = false;
-    button.textContent = '开启提醒';
-    updatePushAvailability();
+    if (!current() || handleExpiredSession(error)) return;
     showToast(error.message || '提醒开启失败');
+  } finally {
+    if (current()) {
+      model.pushBusy = false;
+      updatePushAvailability();
+    }
   }
 }
 
@@ -1848,157 +1516,76 @@ async function registerServiceWorker() {
   return registration;
 }
 
-async function boot() {
-  setAuthenticated(false);
+async function restoreSession() {
   const generation = model.sessionGeneration;
-  void registerServiceWorker().catch(() => {});
-  try {
-    const data = await refreshState({ quiet: true });
-    if (generation !== model.sessionGeneration || !data) return;
-    setSessionMarker(true);
-    setAuthenticated(true);
-    connectStream();
-    void loadOwnerDiagnostics();
-    applyDeepLink();
-    scheduleMobileNavProtection();
-  } catch {
-    if (generation !== model.sessionGeneration) return;
-    const cached = hasSessionMarker() ? restoreCachedState() : null;
-    if (cached) {
-      model.cachedState = cached;
-      render(cached, { cached: true });
-      setAuthenticated(true);
-      setConnection(false, '暂时离线，显示最近一次状态；恢复网络后将自动同步。');
-      announce('当前显示缓存状态，恢复网络后将自动同步。');
-      applyDeepLink();
-      scheduleMobileNavProtection();
+  model.retryStartup = false;
+  if (navigator.onLine !== false) {
+    try {
+      await refreshState({ quiet: true });
+      return;
+    } catch {
+      if (generation !== model.sessionGeneration) return;
     }
-    // Without a prior authenticated session the login screen remains visible.
   }
-}
-
-function applyDeepLink() {
-  const link = parseDeepLink(window.location.search);
-  model.deepLink = link;
-  const paneKnown = link.pane && model.panes.some((item) => item.pane_id === link.pane);
-  const workspaceKnown = link.workspace && model.workspaces.some((item) => (item.workspace_id || item.id) === link.workspace);
-
-  if (link.view === 'attention') {
-    model.attention = {
-      pane: link.pane,
-      workspace: link.workspace,
-      event: link.event,
-      status: link.status,
-      agent: link.agent,
-    };
-    // A notification without a pane must never inherit the pane selected in a
-    // previous view: doing so could send a reply to an unrelated session.
-    // Keep the action panel visible for its workspace/status context, but leave
-    // all pane controls disabled until the user explicitly chooses a pane.
-    model.selectedPane = link.pane || '';
-    model.output = '';
-    model.outputPlain = '';
-    model.outputPaneId = '';
-    model.outputError = link.pane ? '' : '通知没有提供可读取的窗格。';
-    renderPaneSelect();
-    renderAttention();
-    switchView('attention');
+  const cached = hasSessionMarker() ? restoreCachedState() : null;
+  if (!cached) {
+    model.retryStartup = navigator.onLine === false;
     return;
   }
-
-  // A logout/login cycle can call applyDeepLink again. Do not leave a stale
-  // action panel from a previous notification when the current URL is a
-  // normal dashboard link (or the root URL).
-  model.attention = null;
-  renderAttention();
-
-  // Keep links issued by older bridge versions working as before.
-  if ((link.view === 'output' || (!link.view && link.pane)) && paneKnown) {
-    model.selectedPane = link.pane;
-    renderPaneSelect();
-    switchView('output');
-  } else if ((link.view === 'focus' || (!link.view && link.workspace)) && workspaceKnown) {
-    switchView('focus');
-    [...document.querySelectorAll('[data-focus-workspace]')].find((node) => node.dataset.focusWorkspace === link.workspace)?.scrollIntoView({ block: 'center' });
-  } else {
-    switchView('overview');
-  }
+  render(cached, { cached: true });
+  setAuthenticated(true);
+  setConnection(false, '暂时离线，显示上次状态。恢复网络后将自动同步。');
+  announce('当前显示缓存状态，恢复网络后将自动同步。');
+  showLinkedWorkspace();
+  if (navigator.onLine !== false && !document.hidden) scheduleStateRefresh(5_000);
 }
 
-function setupTabKeyboard() {
-  const tabList = document.querySelector('[role="tablist"]');
-  if (!tabList) return;
-  const tabs = () => [...tabList.querySelectorAll('[role="tab"]')].filter((tab) => !tab.hidden);
-  tabList.addEventListener('keydown', (event) => {
-    const current = event.target.closest('[role="tab"]');
-    if (!current) return;
-    const visible = tabs();
-    const index = visible.indexOf(current);
-    if (index < 0) return;
-    let next = index;
-    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % visible.length;
-    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index - 1 + visible.length) % visible.length;
-    else if (event.key === 'Home') next = 0;
-    else if (event.key === 'End') next = visible.length - 1;
-    else if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      switchView(current.dataset.view, { focusHeading: false });
-      return;
-    } else return;
-    event.preventDefault();
-    const target = visible[next];
-    switchView(target.dataset.view, { focusHeading: false });
-    target.focus();
-  });
-  document.querySelectorAll('[role="tab"]').forEach((tab) => {
-    tab.tabIndex = tab.getAttribute('aria-selected') === 'true' ? 0 : -1;
-  });
+function scrollToLatest() {
+  const scroller = $('output-scroll');
+  scroller.scrollTop = scroller.scrollHeight;
 }
 
 function setupOutputScrolling() {
-  // Resizing the keyboard, composer or toolbars can move the last line out
-  // of view without changing the output. Keep history readers in place.
-  const sizes = new WeakMap();
+  const scroller = $('output-scroll');
+  // A keyboard or composer resize can dispatch a scroll before ResizeObserver.
+  let size;
   if (window.ResizeObserver) {
-    const observer = new window.ResizeObserver((entries) => {
-      for (const { target } of entries) {
-        sizes.set(target, { width: target.clientWidth, height: target.clientHeight });
-        if (!model.outputPaused && target.clientHeight) {
-          target.scrollTop = target.scrollHeight;
-          outputScrollState.set(target, true);
-        }
-      }
+    const observer = new ResizeObserver(() => {
+      size = { width: scroller.clientWidth, height: scroller.clientHeight };
+      if (!model.outputPaused && size.height) scrollToLatest();
     });
-    document.querySelectorAll('.output-console').forEach((node) => observer.observe(node));
+    observer.observe(scroller);
   }
-  document.querySelectorAll('.output-console, .output-preview').forEach((node) => {
-    node.addEventListener('scroll', () => {
-      // A reflow can dispatch scroll before ResizeObserver runs.
-      const size = sizes.get(node);
-      if (size && (size.width !== node.clientWidth || size.height !== node.clientHeight)) return;
-      const atBottom = node.scrollHeight - node.scrollTop - node.clientHeight <= OUTPUT_BOTTOM_THRESHOLD;
-      outputScrollState.set(node, atBottom);
-      if (!atBottom && !model.outputPaused && node.classList.contains('output-console') && !node.closest('[hidden]')) {
-        setOutputPaused(true);
-      }
-    }, { passive: true });
-  });
+  scroller.addEventListener('scroll', () => {
+    if (size && (size.width !== scroller.clientWidth || size.height !== scroller.clientHeight)) return;
+    if (!model.output || model.outputPaused || !model.authenticated) return;
+    const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    if (distance > OUTPUT_BOTTOM_THRESHOLD) setOutputPaused(true);
+  }, { passive: true });
 }
 
 function setupConnectivityListeners() {
   window.addEventListener('online', () => {
     restartPushStatus();
-    if (!model.authenticated) return;
-    setConnection(false, '网络已恢复，正在同步最新状态…');
-    scheduleStateRefresh(0);
+    if (!model.authenticated) {
+      if (model.retryStartup) void restoreSession();
+      return;
+    }
+    revalidateState('网络已恢复，正在同步最新状态…');
     connectStream();
   });
   window.addEventListener('offline', () => {
     restartPushStatus();
     if ($('push-delivery-status')) $('push-delivery-status').textContent = '当前设备离线，恢复网络后更新投递状态。';
-    if (!model.authenticated) return;
+    if (!model.authenticated) {
+      if (model.stateRequest) {
+        cancelStateRequest();
+        void restoreSession();
+      }
+      return;
+    }
     cancelStateRequest();
-    setConnection(false, '当前设备离线，显示最近一次状态；恢复网络后将自动同步。');
+    setConnection(false, '当前设备离线，显示上次状态。恢复网络后将自动同步。');
     closeStream();
   });
   document.addEventListener('visibilitychange', () => {
@@ -2007,42 +1594,34 @@ function setupConnectivityListeners() {
       invalidateOutputRequest();
       return;
     }
-    if (document.visibilityState !== 'visible' || !model.authenticated) return;
-    scheduleStateRefresh(0);
-    scheduleOutputRefresh(model.selectedPane, 0);
+    if (document.visibilityState !== 'visible' || navigator.onLine === false) return;
+    if (!model.authenticated) {
+      if (model.stateRequest) {
+        cancelStateRequest();
+        void restoreSession();
+      }
+      return;
+    }
+    revalidateState('正在同步最新状态…');
     if (!model.stream || model.stream.readyState === window.EventSource?.CLOSED) connectStream();
   });
 }
 
-function setupMobileNavProtectionListeners() {
-  if (typeof window.addEventListener !== 'function') return;
-  const schedule = () => {
-    const viewport = window.visualViewport;
-    if (viewport?.scale === 1) $('app-shell').style.setProperty('--visible-height', `${viewport.height}px`);
-    else $('app-shell').style.removeProperty('--visible-height');
-    if (model.authenticated) scheduleMobileNavProtection();
-  };
-  schedule();
-  window.addEventListener('load', schedule, { once: true });
-  window.addEventListener('pageshow', schedule);
-  window.addEventListener('resize', schedule, { passive: true });
-  window.addEventListener('orientationchange', schedule, { passive: true });
-  if (window.visualViewport?.addEventListener) window.visualViewport.addEventListener('resize', schedule, { passive: true });
-}
-
 async function copyOutput() {
-  if (model.activeView === 'attention' && model.attention?.pane && model.outputPaneId !== model.attention.pane) {
-    showToast('正在读取通知目标输出，请稍候');
-    return;
-  }
+  if (model.outputPaneId !== model.selectedPane || !selectedTask()) return;
+  const generation = model.sessionGeneration;
+  const paneId = model.selectedPane;
+  const current = () => generation === model.sessionGeneration && paneId === model.outputPaneId && paneId === model.selectedPane;
   const text = String(model.outputPlain || ansiToText(model.output || ''));
   if (!text) { showToast('当前没有可复制的输出'); return; }
   try {
     if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
     else throw new Error('clipboard unavailable');
+    if (!current()) return;
     announce('输出已复制');
     showToast('输出已复制');
   } catch {
+    if (!current()) return;
     const helper = document.createElement('textarea');
     helper.value = text; helper.setAttribute('readonly', ''); helper.style.position = 'fixed'; helper.style.opacity = '0';
     document.body.append(helper); helper.select();
@@ -2055,12 +1634,27 @@ async function copyOutput() {
 
 function jumpOutputLatest() {
   if (model.outputPaused) setOutputPaused(false);
-  document.querySelectorAll('.output-console, .output-preview').forEach((node) => {
-    node.scrollTop = node.scrollHeight;
-    outputScrollState.set(node, true);
-  });
-  showToast('已跳到最新输出');
+  scrollToLatest();
 }
+
+const panels = setupPanels({
+  onOpen(id) {
+    setKeypad(false);
+    if (id === 'task-drawer') {
+      $('task-search').value = '';
+      if (!$('other-blocked-count').hidden) model.taskFilter = 'all';
+      renderTaskList();
+      $('task-list').scrollTop = 0;
+    }
+    if (id === 'push-card') queueMicrotask(restartPushStatus);
+    if (id === 'new-task') model.promptOpenCount += 1;
+  },
+  onClose(id) {
+    if (id === 'push-card') restartPushStatus();
+    if (id === 'options-panel') $('diagnostics-details').open = false;
+    if (id === 'focus-view' && model.deepLink?.workspace && !model.deepLink.targetsTask) clearDeepLink();
+  },
+});
 
 $('login-form').addEventListener('submit', login);
 $('discovery-refresh')?.addEventListener('click', discoverBridge);
@@ -2084,74 +1678,46 @@ $('diagnostics-details')?.addEventListener('toggle', (event) => {
 });
 $('refresh-button').addEventListener('click', () => { $('refresh-button').classList.add('is-spinning'); void refreshState().catch(() => {}); });
 $('output-refresh').addEventListener('click', () => void loadPaneOutput());
-for (const kind of ['output', 'input']) {
-  const toggle = $(`${kind}-tools-toggle`);
-  toggle.addEventListener('click', () => setTerminalTools(toggle.getAttribute('aria-expanded') === 'true' ? null : kind));
+$('copy-output').addEventListener('click', copyOutput);
+$('output-jump-latest').addEventListener('click', jumpOutputLatest);
+$('output-follow').addEventListener('click', () => {
+  panels.close();
+  if (model.outputPaused) jumpOutputLatest();
+  else setOutputPaused(true);
+});
+$('clear-output').addEventListener('click', () => {
+  panels.close();
+  clearOutput();
+  model.outputPaused = true;
+  renderOutput();
+  announce('已清除本页预览，电脑终端内容保持不变');
+});
+$('attention-dismiss').addEventListener('click', () => {
+  model.reminderDismissed = true;
+  clearDeepLink();
+  $('attention-note').hidden = true;
+  announce('提醒已收起');
+});
+for (const id of ['input-tools-toggle', 'attention-keys']) {
+  $(id).addEventListener('click', () => setKeypad($('terminal-keys').hidden));
 }
-document.querySelectorAll('[data-output-follow]').forEach((button) => {
-  button.addEventListener('click', () => {
-    if (model.outputPaused) jumpOutputLatest();
-    else setOutputPaused(true);
-  });
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !$('terminal-keys').hidden) {
+    setKeypad(false);
+    $('input-tools-toggle').focus({ preventScroll: true });
+  }
 });
-$('copy-output')?.addEventListener('click', () => void copyOutput());
-$('output-jump-latest')?.addEventListener('click', jumpOutputLatest);
-$('attention-copy-output')?.addEventListener('click', () => void copyOutput());
-$('attention-jump-latest')?.addEventListener('click', jumpOutputLatest);
-$('attention-output-refresh').addEventListener('click', () => {
-  const pane = model.attention?.pane || model.selectedPane;
-  void loadPaneOutput(pane, { view: 'attention' });
-});
-$('attention-focus-button').addEventListener('click', () => {
-  const pane = model.attention?.pane || model.selectedPane;
-  if (pane) void focusPane(pane);
-});
-$('attention-back').addEventListener('click', () => {
-  returnToOverviewAfterAction('已返回总览，待处理提醒仍保留');
-});
-$('attention-dismiss').addEventListener('click', dismissAttention);
+$('task-search').addEventListener('input', renderTaskList);
 document.querySelector('.task-filters').addEventListener('click', (event) => {
   const button = event.target.closest('[data-filter]');
   if (!button) return;
   model.taskFilter = button.dataset.filter;
   renderTaskList();
-  renderOutputControls();
 });
-$('task-list')?.addEventListener('click', (event) => {
+$('task-list').addEventListener('click', (event) => {
   const paneId = event.target.closest('[data-open-pane]')?.dataset.openPane;
   if (paneId) openTask(paneId);
 });
-$('context-pane').addEventListener('change', (event) => {
-  if (model.activeView === 'attention' && model.attention?.pane) return;
-  model.selectedPane = event.target.value;
-  clearControlError('prompt-error');
-  clearControlError('input-error');
-  renderPaneSelect();
-  if (model.selectedPane) {
-    const view = model.activeView === 'attention' ? 'attention' : model.activeView === 'output' ? 'output' : 'overview';
-    void loadPaneOutput(model.selectedPane, { view, quiet: true });
-  } else {
-    invalidateOutputRequest();
-    model.output = '';
-    model.outputPlain = '';
-    model.outputPaneId = '';
-    model.outputError = '';
-    renderOutput();
-  }
-});
-$('clear-output').addEventListener('click', () => {
-  invalidateOutputRequest();
-  model.outputPaused = true;
-  model.outputReadAt = 0;
-  model.output = '';
-  model.outputPlain = '';
-  model.outputPaneId = model.selectedPane || '';
-  model.outputError = '';
-  renderOutput();
-  renderAttention();
-  announce('已清除本页预览，电脑终端内容保持不变');
-});
-$('notification-toggle').addEventListener('click', () => setNotificationOpen(!model.notificationOpen));
 $('login-method').addEventListener('change', () => {
   const pairing = $('login-method').value === 'pair';
   $('pairing-fields').hidden = !pairing;
@@ -2160,14 +1726,6 @@ $('login-method').addEventListener('change', () => {
   $('token').value = '';
   $('login-error').textContent = '';
   (pairing ? $('pairing-code') : $('token')).focus();
-});
-document.addEventListener('click', (event) => {
-  if (!model.notificationOpen || event.target?.closest?.('#notification-menu')) return;
-  setNotificationOpen(false);
-});
-document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || !model.notificationOpen) return;
-  setNotificationOpen(false, { returnFocus: true });
 });
 $('push-button').addEventListener('click', enablePush);
 $('focus-list').addEventListener('click', (event) => { const id = event.target.closest('[data-focus-pane]')?.dataset.focusPane; if (id) void focusPane(id); });
@@ -2182,16 +1740,15 @@ $('input-text').addEventListener('input', () => { clearControlError('input-error
 document.querySelectorAll('[data-input-key], #input-text-button').forEach((button) => {
   button.addEventListener('click', () => void sendPaneInput(button));
 });
-document.querySelectorAll('button[data-view]').forEach((button) => button.addEventListener('click', () => {
-  if (button.contains($('other-blocked-count')) && !$('other-blocked-count').hidden) model.taskFilter = 'all';
-  switchView(button.dataset.view, { focusHeading: button.getAttribute('role') !== 'tab' });
-}));
 
-setupTabKeyboard();
+setupTheme();
+setupDrawerSwipe($('task-drawer'), panels.open);
 setupOutputScrolling();
 setupConnectivityListeners();
-setupMobileNavProtectionListeners();
-switchView('overview');
+setupViewport();
+renderControlAvailability();
 updateControlCounts();
 discoverBridge();
-boot();
+setAuthenticated(false);
+void registerServiceWorker().catch(() => {});
+void restoreSession();

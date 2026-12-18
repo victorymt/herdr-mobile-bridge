@@ -2,12 +2,10 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-`Herdr Mobile Bridge` is a small Linux-only Herdr plugin that adds a private,
-mobile-first dashboard and Web Push notifications for agent state changes.
-It listens to Herdr's plugin events, keeps the notification payload free of
-terminal output, and lets an authenticated browser inspect recent output,
-focus a workspace/pane, send an agent task, or provide bounded interactive
-terminal input.
+`Herdr Mobile Bridge` is a Linux-only Herdr plugin. Sign in on your phone to
+read recent terminal output, reply to an agent, send a new task, or change
+which workspace or pane the computer displays. The plugin listens for agent
+status changes and sends Web Push notifications without terminal output.
 
 The plugin is ordinary executable code. It runs as your user, but its bridge
 client exposes only the explicitly allowlisted Herdr methods described below;
@@ -99,8 +97,8 @@ resolving the reported error.
 Open `http://127.0.0.1:8787` in the computer's browser and enter the printed
 token. This loopback address works only on the computer running Bridge; a
 phone's `127.0.0.1` points back to the phone itself. After login, the browser
-can request notification permission and register a Web Push subscription from
-the notification controls.
+can request notification permission and register a Web Push subscription under
+**⋯ → 任务提醒** (Task notifications).
 
 If `status` reports `lan_proxy_host:null`, the optional LAN proxy is not
 running. Do not open `http://computer-lan-address:18787` until the proxy has
@@ -233,12 +231,10 @@ have that proxy sanitize headers and enforce its own ACL/rate limits. After
 changing these startup settings, the launcher will not reuse the old process;
 run `node src/launcher.js stop` and then `ensure`.
 
-Open the URL for the path you chose—your HTTPS proxy URL for notifications, or
-the LAN URL for controls only—not `http://127.0.0.1:8787`. On the first visit,
-enter the one-time code printed by `node src/launcher.js pair`. The dashboard
-then keeps an authenticated browser session and can request push permission
-from the **Enable notifications** button when the origin is HTTPS. Token login
-remains available as a fallback.
+Open the HTTPS proxy URL or LAN URL on the phone. On the first visit, enter
+the one-time code printed by `node src/launcher.js pair`. The browser keeps
+an authenticated session. On HTTPS, tap **⋯ → 任务提醒 → 开启提醒** to request
+notification permission.
 
 ## Mobile login and pairing
 
@@ -255,8 +251,8 @@ not written to configuration, logs, URLs, or QR codes. The mobile browser exchan
 short-lived task session. A token-login fallback remains available in the login method selector.
 
 Token login creates an owner-capable session, while pairing-code login creates an ordinary task
-session. The logged-in **Advanced diagnostics** panel is visible only to owner sessions and
-centralizes bridge/Herdr versions, protocol details, listener and socket paths, internal
+session. Only owners can open **⋯ → 高级诊断** (Advanced diagnostics) to see
+bridge/Herdr versions, protocol details, listener and socket paths, internal
 workspace/pane IDs, persisted state, and push queue status. Ordinary task UI does not display
 those identifiers, and `/api/diagnostics` returns `403` for pairing sessions.
 
@@ -266,92 +262,85 @@ diagnostics.
 
 ## Mobile controls
 
-The dashboard is constrained to a single Herdr session:
+The phone connects to one Herdr session. Returning to the home page restores
+the last task you viewed in this browser if it is still available. Otherwise
+the page tries a task that needs attention, the pane in focus on the computer,
+then the first task in the list.
 
-- view sanitized workspace, tab, pane, and agent status;
-- view up to 80 recent lines for a selected pane (only after authentication);
-- focus a workspace or pane;
-- send a bounded task through Herdr's `agent.prompt` API;
-- send bounded text plus a small allowlist of interactive keys through
-`pane.send_input` (Enter, Escape, Tab, arrows, Backspace, and selected
-  control keys).
+- **Switch tasks** by tapping the top-left menu or task title, or swiping
+  right from the left edge. The badge counts other tasks that need attention.
+  The drawer lists those tasks first. Search by task or workspace, filter by
+  status, then tap a task to change where replies go. The computer keeps its focus.
+- **Reply** by checking the title and workspace, typing at the bottom of the
+  page, and tapping the up arrow. This sends the text followed by Enter.
+  Blank replies are disabled.
+- **Send terminal keys** from **＋** beside the reply box. Enter, arrows,
+  Esc, Tab, Backspace, and `Ctrl+C` leave the draft untouched. The browser
+  asks for confirmation before sending `Ctrl+C`. Tap **仅输入文字** to send
+  the draft without pressing Enter.
+- **Send a new task** to the current agent using the pencil button at the top
+  right. Review the target and confirm. If the agent is waiting for input,
+  use the reply box or terminal keys.
+- **Change the computer display** under **⋯ → 电脑显示**. Tap **在电脑中打开**
+  beside a task or workspace. The phone keeps its reply target.
+- **Choose a theme** under **⋯ → 外观**. Follow the system setting or select
+  light or dark mode.
 
-Tap a task to follow its output and reply on the same page. Sending a reply
-or a new task keeps the current panel open. Recent output and Pending action
-read the selected pane's last 80 lines about every 3 seconds, or every 10
-seconds for idle and completed tasks. The timestamp shows the last successful
-read. Reads stop while offline or in the background. Scrolling up, pausing, or
-clearing the preview suspends updates until you resume or jump to the latest output.
+Each task has separate reply and new-task drafts in page memory. Switching
+back through the drawer restores those drafts. Reloading or signing out
+clears them. **Opening a system notification in an existing page reloads it
+and clears all drafts on that page.** Sending is disabled while offline or
+when the selected task closes.
 
-**Send reply** sends text followed by Enter. Blank replies are disabled.
-Use the terminal keypad to send Enter, arrows, or Escape without sending the draft.
-Reply and task drafts stay separate for each pane in page memory and are
-cleared on reload or logout. If a pane disappears, choose another task before sending.
+### Read recent output
+
+The conversation shows up to 80 recent lines of terminal output for the
+selected pane. It refreshes about every 3 seconds, or every 10 seconds for
+idle and completed tasks. Below the output you can see the last successful
+read time, refresh manually, or copy plain text. Automatic reads stop while
+offline or in the background.
+
+Scroll up or use **⋯ → 暂停更新** to pause updates. **清除预览** clears the
+preview on the phone and pauses updates. Tap **回到最新** to jump to the
+latest output or **⋯ → 恢复更新** to resume.
+
+### Handle notifications directly
+
+Opening a **Needs attention** or **Task complete** notification takes you to
+the named task, overriding the last viewed task and leaving the computer's
+focus unchanged. If sign-in is required, the page opens that same task after
+login. Older links with only a `pane` parameter still work. If the target is
+missing or closed, sending stays disabled until you choose an available task.
+
+Notifications carry only the agent, status, and location needed to find the
+task. The page fetches output after authentication. Terminal output stays
+out of push payloads, notification URLs, and bridge state files.
 
 ### Push delivery
 
 Accepted status events are written to a bounded local delivery queue before the Bridge responds.
 Network errors, timeouts, `429`, and `5xx` responses retry with backoff during a five-minute window,
 including after a Bridge restart. Expired subscriptions (`404`/`410`) are removed automatically.
-The notification settings popover shows pending and recent delivery status for the current device.
+Open **⋯ → 任务提醒** to see pending and recent delivery status for this device.
 
-The output view requests Herdr's `recent_unwrapped` snapshot with
-`format=ansi` and renders common terminal colors and text styles safely in the
-browser. Copying output always returns plain text without escape sequences.
-The output endpoint keeps plain text as its default for compatibility; callers
-that need styling can use `source=recent_unwrapped&format=ansi&strip_ansi=0`.
-Complex cursor movement and alternate-screen controls are reduced to readable
-text rather than emulating a full terminal.
+### Output and control APIs
 
-The bridge never exposes a generic socket-method proxy, pane/workspace close
-operations, or terminal-output persistence. Prompt submission is confirmed in
-the browser, and every mutation requires the authenticated session's CSRF
-token. Push messages contain only the agent, status, and location needed to
-open the matching pane in the dashboard.
-
-### Handle notifications directly
-
-Clicking a **Needs attention** or **Task complete** notification opens the
-matching **Pending action** panel. The panel shows the notification status,
-agent/pane location, the most recent 80 output lines, and the task and terminal
-input controls on one page. There is no need to find the pane under **Recent
-output** and then switch to **Controls**. Output is fetched on demand after
-login; it is never written into the push payload, notification URL, or bridge
-state files.
-
-The action panel only preselects the pane named by the notification; it does
-not change Herdr's focus on the computer. Use **Focus computer pane** when
-needed. Output updates automatically and can also be refreshed manually.
-If the pane has already closed, the panel keeps the
-notification summary and clearly says that output cannot be read, preventing
-an accidental action in another pane.
-
-If the phone is not signed in, the notification link first opens the login
-page. After login, the original notification target is restored automatically.
-Older links that contain only a `pane` parameter still open **Recent output**.
-
-The HTTP control endpoints are:
+The conversation requests Herdr's output snapshot with
+`source=recent_unwrapped&format=ansi&strip_ansi=0`. The browser safely renders
+common terminal colors, bold text, and underlines. Complex cursor movement
+and alternate-screen controls are reduced to readable text. The output
+endpoint still defaults to plain text.
 
 ```text
 POST /api/control/prompt  { "pane_id": "<public pane id>", "text": "..." }
 POST /api/control/input   { "pane_id": "<public pane id>", "text": "...", "keys": ["enter"] }
 ```
 
-Both endpoints return `202` after Herdr accepts the request. Prompt text is
-limited to 32 KiB and terminal text to 8 KiB; input keys are limited to eight
-allowlisted values per request. A blocked or not-yet-ready agent should be
-handled with the interactive input controls instead of another prompt.
-
-In the dashboard, use the **Controls** tab, choose a target pane, and then either:
-
-1. enter a task under **Send task to agent** and confirm the prompt; Herdr submits
-   it as an agent request; or
-2. enter terminal text under **Interactive input**, or tap one of the key buttons. The
-   destructive control keys ask for an additional confirmation.
-
-The control routes require the same authenticated session and CSRF protection
-as the other mutation routes. They are intentionally not a generic Herdr
-socket proxy.
+Both endpoints return `202` after Herdr accepts the request. `agent.prompt`
+accepts up to 32 KiB of task text. `pane.send_input` accepts up to 8 KiB of
+terminal text and eight allowlisted keys per request. Every mutation requires
+an authenticated session and CSRF token. The bridge exposes no generic socket
+proxy or operations for closing a pane or workspace.
 
 ## Lifecycle and troubleshooting
 
@@ -370,13 +359,11 @@ running process, `ensure` returns `reason=config_mismatch` and
 `restartRequired:true` without killing the old process. Run `stop` explicitly,
 then run `ensure` with the new settings.
 
-If the dashboard reports that Herdr is unavailable, check that the session is
-running and that the socket path shown by `status` still exists. If push
-delivery fails with a gone subscription, the gateway removes that subscription
-and the browser can register it again from the notification button.
-After upgrading an existing installed PWA, reload the dashboard once so the
-service worker can install the latest app shell; this also makes newly added
-controls appear on devices that had cached an older JavaScript bundle.
+If the conversation page reports that Herdr is unavailable, check that the
+session is running and the socket path shown by `status` still exists. If the
+gateway removes an expired push subscription, register again under
+**⋯ → 任务提醒**. When an installed PWA shows an update banner, save any draft
+text before tapping **重新加载新版** to load the new interface.
 
 Useful local checks are:
 

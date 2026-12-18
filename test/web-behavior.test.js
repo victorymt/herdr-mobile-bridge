@@ -3,16 +3,18 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { JSDOM, VirtualConsole } from 'jsdom';
 
-const [html, app, ansi, deepLink] = await Promise.all(
-  ['index.html', 'app.js', 'ansi.js', 'deep-link.js'].map((name) => readFile(new URL(`../public/${name}`, import.meta.url), 'utf8')),
+const [html, app, ansi, deepLink, shell] = await Promise.all(
+  ['index.html', 'app.js', 'ansi.js', 'deep-link.js', 'shell.js'].map((name) => readFile(new URL(`../public/${name}`, import.meta.url), 'utf8')),
 );
 // jsdom does not load ES modules. Keep each dependency in its own scope and
 // run the complete production entrypoint, including boot and DOM listeners.
 const script = `
 const { parseDeepLink } = (() => { ${deepLink.replace(/^export /gm, '')}; return { parseDeepLink }; })();
 const { ansiToText, renderAnsi } = (() => { ${ansi.replace(/^export /gm, '')}; return { ansiToText, renderAnsi }; })();
+${shell.replace(/^export /gm, '')}
 ${app.replace(/^import .*;\n/gm, '')}
 `;
+const LAST_TASK_KEY = 'herdr-mobile-bridge:last-task:v1';
 const CACHE_KEY = 'herdr-mobile-bridge:last-state:v1';
 const SESSION_KEY = 'herdr-mobile-bridge:authenticated:v1';
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -77,6 +79,19 @@ function page(t, { bootPending = false, signedIn = true, ownerSession = false, i
   const { window } = dom;
   if (cacheRecord) window.localStorage.setItem(CACHE_KEY, JSON.stringify(cacheRecord));
   if (sessionMarker) window.localStorage.setItem(SESSION_KEY, '1');
+  // jsdom only implements dialog.open. Simulate native modal focus and close
+  // events so these tests can exercise production panel handlers.
+  window.HTMLDialogElement.prototype.showModal = function () {
+    this.previousFocus = window.document.activeElement;
+    this.open = true;
+    this.querySelector('[autofocus]')?.focus();
+  };
+  window.HTMLDialogElement.prototype.close = function () {
+    if (!this.open) return;
+    this.open = false;
+    this.previousFocus?.focus();
+    window.queueMicrotask(() => this.dispatchEvent(new window.Event('close')));
+  };
   window.TextEncoder = TextEncoder;
   window.scrollTo = () => {};
   window.HTMLElement.prototype.scrollIntoView = () => {};
@@ -104,20 +119,31 @@ function page(t, { bootPending = false, signedIn = true, ownerSession = false, i
   function hold(path, { honorAbort = false } = {}) {
     let resolve;
     let reject;
+    let started;
     const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
-    const item = { path, promise, honorAbort, reject, respond: (body, status) => resolve(reply(body, status)) };
+    const received = new Promise((yes) => { started = yes; });
+    const item = { path, promise, honorAbort, reject, started, respond: (body, status) => resolve(reply(body, status)) };
+    item.waitForRequest = async () => {
+      let timer;
+      try {
+        await Promise.race([received, new Promise((_, fail) => {
+          timer = setTimeout(() => fail(new Error(`No request for ${path}`)), 1000);
+        })]);
+      } finally { clearTimeout(timer); }
+    };
     holds.push(item);
     return item;
   }
   const boot = bootPending ? hold('/api/state') : null;
   window.fetch = (url, options = {}) => {
     const path = new URL(url, window.location.href).pathname;
-    const request = { path, options };
+    const request = { path, options, url: new URL(url, window.location.href) };
     requests.push(request);
     const index = holds.findIndex((item) => item.path === path);
     if (index !== -1) {
       const [item] = holds.splice(index, 1);
       item.request = request;
+      item.started();
       if (item.honorAbort && options.signal) {
         const abort = () => item.reject(new window.DOMException('Request aborted', 'AbortError'));
         if (options.signal.aborted) abort();
@@ -134,7 +160,10 @@ function page(t, { bootPending = false, signedIn = true, ownerSession = false, i
     if (path === '/api/auth/pair') { signedIn = true; ownerSignedIn = false; return Promise.resolve(reply({ ok: true, owner_access: false })); }
     if (path === '/api/state') return Promise.resolve(signedIn ? reply(currentState) : reply({}, 401));
     if (path === '/api/diagnostics') return Promise.resolve(ownerSignedIn ? reply(diagnosticsState()) : reply({ error: { code: 'owner_required', message: 'owner diagnostics require an owner session' } }, 403));
-    if (path.endsWith('/output')) return Promise.resolve(reply({ text: `Output for ${path}` }));
+    if (path.endsWith('/output')) {
+      const pane = currentState.panes.find((item) => item.pane_id === decodeURIComponent(path.split('/')[3]));
+      return Promise.resolve(reply({ text: `Output for ${pane?.title || pane?.display_agent || 'task'}` }));
+    }
     if (path === '/api/discovery') return Promise.resolve(reply({ lan_proxy: { urls: [] } }));
     return Promise.resolve(reply({ ok: true }));
   };
@@ -148,68 +177,31 @@ function page(t, { bootPending = false, signedIn = true, ownerSession = false, i
   const login = () => { change('login-method', 'token'); $('token').value = 'test-token'; submit('login-form'); };
   return {
     window, $, click, type, change, submit, login, hold, requests, streams, boot,
+    selectedPane: () => $('task-list').querySelector('[aria-current="true"]')?.dataset.openPane,
+    selectPane(id) {
+      if (!$('task-drawer').open) click('task-toggle');
+      const card = [...$('task-list').querySelectorAll('[data-open-pane]')].find((item) => item.dataset.openPane === id);
+      assert.ok(card, `expected ${id} in the drawer`);
+      card.click();
+      assert.equal($('task-drawer').open, false);
+    },
     cache: () => JSON.parse(window.localStorage.getItem(CACHE_KEY) || 'null')?.data,
     setState: (value) => { currentState = value; },
     connectivity(value) { online = value; window.dispatchEvent(new window.Event(value ? 'online' : 'offline')); },
   };
 }
 
-function mobilePage(t, { taskTop, taskBottom, initialScroll = 0 }) {
-  let scrollTop = initialScroll;
-  let nextFrame = 0;
-  const frames = new Map();
-  const scrolls = [];
-  const rect = (top, bottom) => ({ top, bottom, height: bottom - top, left: 0, right: 390, width: 390 });
-  const ui = page(t, {
-    beforeBoot(window) {
-      window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
-      Object.defineProperty(window, 'scrollY', { get: () => scrollTop });
-      Object.defineProperty(window.document, 'scrollingElement', { value: window.document.documentElement });
-      window.document.documentElement.scrollTop = initialScroll;
-      window.scrollTo = (options, y) => {
-        const target = typeof options === 'object' ? options.top : y;
-        if (target !== scrollTop) scrolls.push(target);
-        scrollTop = target;
-        window.document.documentElement.scrollTop = scrollTop;
-        window.document.body.scrollTop = scrollTop;
-      };
-      window.requestAnimationFrame = (callback) => { frames.set(++nextFrame, callback); return nextFrame; };
-      window.cancelAnimationFrame = (id) => frames.delete(id);
-      window.HTMLElement.prototype.getBoundingClientRect = function () {
-        if (this.matches('.mobile-actions')) return rect(560, 640);
-        if (this.matches('.task-card')) return rect(taskTop - scrollTop, taskBottom - scrollTop);
-        // A misleading old status position must never drive the viewport:
-        // these cards now belong to a closed connection-details disclosure.
-        if (this.matches('.status-item')) return rect(600 - scrollTop, 680 - scrollTop);
-        return rect(0, 0);
-      };
-    },
-  });
-  return {
-    ...ui,
-    scrolls,
-    scrollManually(top) {
-      scrollTop = top;
-      ui.window.document.documentElement.scrollTop = top;
-      ui.window.document.body.scrollTop = top;
-    },
-    paint() {
-      const queued = [...frames.values()];
-      frames.clear();
-      for (const callback of queued) callback();
-    },
-  };
-}
-
-test('mobile initial paint ignores closed status details while the first task is already visible', async (t) => {
-  const ui = mobilePage(t, { taskTop: 280, taskBottom: 360 });
+test('startup opens one conversation, follows its output, and leaves the task list collapsed', async (t) => {
+  const ui = page(t);
   await tick();
-  assert.equal(ui.window.document.querySelector('.session-details').open, false);
-  ui.paint();
-  ui.window.dispatchEvent(new ui.window.Event('pageshow'));
-  ui.paint();
-  assert.deepEqual(ui.scrolls, []);
-  assert.equal(ui.window.scrollY, 0);
+  assert.equal(ui.selectedPane(), 'pane-a');
+  assert.equal(ui.$('agent-heading').textContent, 'Pane A');
+  assert.equal(ui.$('output-console').textContent, 'Output for Pane A');
+  assert.equal(ui.$('output-empty').hidden, true);
+  assert.equal(ui.$('task-drawer').open, false);
+  assert.equal(ui.$('diagnostics-details').open, false);
+  assert.equal(ui.$('control-surface').parentElement, ui.$('app-shell'));
+  assert.deepEqual(ui.requests.filter(({ path }) => path.endsWith('/output')).map(({ path }) => path), ['/api/panes/pane-a/output']);
 });
 
 test('owner diagnostics stay hidden for task sessions and contain internal details only after owner login', async (t) => {
@@ -228,71 +220,85 @@ test('owner diagnostics stay hidden for task sessions and contain internal detai
   assert.match(ui.$('status-grid').textContent, /v2/);
 });
 
-test('mobile navigation protection does not pull an entirely offscreen task into view', async (t) => {
-  const ui = mobilePage(t, { taskTop: 700, taskBottom: 780 });
-  await tick();
-  ui.paint();
-  assert.deepEqual(ui.scrolls, []);
-  assert.equal(ui.window.scrollY, 0);
-});
-
-test('mobile navigation protection scrolls only enough to uncover an overlapping task', async (t) => {
-  const ui = mobilePage(t, { taskTop: 540, taskBottom: 620 });
-  await tick();
-  ui.paint();
-  assert.equal(ui.scrolls.length, 1);
-  assert.ok(ui.scrolls[0] > 0 && ui.scrolls[0] < 100, 'the correction should be a small viewport adjustment');
-  const task = ui.window.document.querySelector('.task-card').getBoundingClientRect();
-  const nav = ui.window.document.querySelector('.mobile-actions').getBoundingClientRect();
-  assert.ok(task.bottom <= nav.top, 'the first task must be above the fixed navigation');
-  ui.window.dispatchEvent(new ui.window.Event('resize'));
-  ui.paint();
-  assert.equal(ui.scrolls.length, 1, 'later layout checks must not repeat the correction');
-});
-
-test('mobile layout checks preserve a reader who already scrolled even when a task overlaps navigation', async (t) => {
-  const ui = mobilePage(t, { taskTop: 640, taskBottom: 720 });
-  await tick();
-  ui.scrollManually(100);
-  ui.paint();
-  ui.window.dispatchEvent(new ui.window.Event('resize'));
-  ui.paint();
-  assert.deepEqual(ui.scrolls, []);
-  assert.equal(ui.window.scrollY, 100);
-});
-
-test('overview output preview distinguishes unread, failed, and empty output', async (t) => {
-  const ui = page(t);
-  await tick();
-  assert.ok(ui.$('output-preview').textContent.includes('点击任务'));
+test('first output load distinguishes pending, failed, and empty results', async (t) => {
+  const ui = page(t, { bootPending: true });
   const failed = ui.hold('/api/panes/pane-a/output');
-  ui.click('tab-output');
-  failed.respond({ error: { message: 'Output service unavailable' } }, 503);
+  ui.boot.respond(state());
   await tick();
-  assert.ok(ui.$('output-preview').textContent.includes('桥接服务暂时不可用'));
-  assert.equal(ui.$('output-preview').textContent, ui.$('output-console').textContent);
+  assert.equal(ui.$('empty-title').textContent, '正在读取…');
+  assert.equal(ui.$('output-refresh').disabled, true);
+  failed.respond({}, 503);
+  await tick();
+  assert.match(ui.$('output-error').textContent, /桥接服务暂时不可用/);
+  assert.equal(ui.$('copy-output').disabled, true);
   const empty = ui.hold('/api/panes/pane-a/output');
   ui.click('output-refresh');
   empty.respond({ text: '' });
   await tick();
-  assert.equal(ui.$('output-preview').textContent, '该任务暂无输出');
+  assert.equal(ui.$('empty-title').textContent, '暂无输出');
+  assert.equal(ui.$('output-console').textContent, '');
+  assert.equal(ui.$('output-error').textContent, '');
 });
+
+test('the conversation requests recent unwrapped ANSI output and copies only plain text', async (t) => {
+  let copied;
+  const ui = page(t, { bootPending: true, beforeBoot(window) {
+    window.navigator.clipboard = { writeText: async (text) => { copied = text; } };
+  } });
+  const output = ui.hold('/api/panes/pane-a/output');
+  ui.boot.respond(state());
+  await tick();
+  assert.deepEqual(Object.fromEntries(output.request.url.searchParams), {
+    lines: '80', source: 'recent_unwrapped', format: 'ansi', strip_ansi: '0',
+  });
+  output.respond({ output: '\x1b[1;32m通过\x1b[0m <test>' });
+  await tick();
+  assert.equal(ui.$('output-console').querySelector('.ansi-segment').textContent, '通过');
+  assert.equal(ui.$('output-console').querySelector('test'), null);
+  ui.click('copy-output');
+  await tick();
+  assert.equal(copied, '通过 <test>');
+  assert.equal(JSON.stringify(ui.cache()).includes('通过'), false);
+});
+
+for (const change of ['task', 'session']) {
+  test(`delayed clipboard denial cannot copy stale output after changing ${change}`, async (t) => {
+    let deny;
+    let copied = false;
+    const ui = page(t, { beforeBoot(window) {
+      window.navigator.clipboard = { writeText: () => new Promise((resolve, reject) => { deny = reject; }) };
+      window.document.execCommand = () => { copied = true; return true; };
+    } });
+    await tick();
+    ui.click('copy-output');
+    if (change === 'session') {
+      ui.click('logout-button');
+      await tick();
+      ui.login();
+    } else ui.selectPane('pane-b');
+    await tick();
+    deny(new Error('permission denied'));
+    await tick();
+    assert.equal(copied, false);
+    assert.equal(ui.$('toast').hidden, true);
+  });
+}
 
 test('selecting a task updates its summary and disambiguates same-named agents without changing computer focus', async (t) => {
   const snapshot = taskState();
   const ui = page(t, { initialState: snapshot });
   await tick();
-  assert.equal(ui.$('context-pane').value, 'pane-b', 'an initial selection should prioritize blocked work');
+  assert.equal(ui.selectedPane(), 'pane-b', 'an initial selection should prioritize blocked work');
   for (const pane of snapshot.panes) {
-    const option = [...ui.$('context-pane').options].find((item) => item.value === pane.pane_id);
-    assertTargetIdentity(option.textContent, pane.pane_id, snapshot);
+    const card = ui.$('task-list').querySelector(`[data-open-pane="${pane.pane_id}"]`);
+    assertTargetIdentity(card.textContent, pane.pane_id, snapshot);
     const focusItem = ui.window.document.querySelector(`[data-focus-pane="${pane.pane_id}"]`).closest('.focus-item');
     assertTargetIdentity(focusItem.textContent, pane.pane_id, snapshot);
   }
-  ui.change('context-pane', 'pane-a');
+  ui.selectPane('pane-a');
   await tick();
   assertTargetIdentity(`${ui.$('agent-heading').textContent} ${ui.$('agent-detail').textContent}`, 'pane-a', snapshot);
-  ui.change('context-pane', 'pane-b');
+  ui.selectPane('pane-b');
   await tick();
   assert.equal(ui.$('metric-state').textContent, '需要介入');
   assertTargetIdentity(`${ui.$('agent-heading').textContent} ${ui.$('agent-detail').textContent}`, 'pane-b', snapshot);
@@ -305,63 +311,68 @@ test('selecting a task updates its summary and disambiguates same-named agents w
   assert.equal(ui.window.document.querySelector('[data-focus-pane="pane-a"]').disabled, true);
   assert.equal(ui.window.document.querySelector('[data-focus-pane="pane-b"]').disabled, false);
   assert.equal(ui.requests.some((request) => request.path.startsWith('/api/focus/')), false);
-  ui.change('context-pane', 'pane-a');
+  ui.selectPane('pane-a');
   ui.setState({ ...snapshot, focused_pane_id: 'pane-c', focused_workspace_id: 'workspace-b' });
   ui.click('refresh-button');
   await tick();
-  assert.equal(ui.$('context-pane').value, 'pane-a', 'a refresh must retain the selected task despite blocked work and changed computer focus');
+  assert.equal(ui.selectedPane(), 'pane-a', 'a refresh must retain the selected task despite blocked work and changed computer focus');
   assertTargetIdentity(`${ui.$('agent-heading').textContent} ${ui.$('agent-detail').textContent}`, 'pane-a', snapshot);
   assertTargetIdentity(ui.$('desktop-focus').textContent, 'pane-c', snapshot);
 });
 
-test('overview task cards prioritize blocked work and open the correct pane without focusing the computer', async (t) => {
+test('drawer task cards prioritize blocked work and open the correct pane without focusing the computer', async (t) => {
   const snapshot = taskState();
   const ui = page(t, { initialState: snapshot });
   await tick();
+  ui.click('pane-context');
   const cards = [...ui.$('task-list').querySelectorAll('[data-open-pane]')];
   assert.equal(cards.length, snapshot.panes.length);
   assert.equal(cards[0].dataset.openPane, 'pane-b');
   for (const card of cards) assertTargetIdentity(card.textContent, card.dataset.openPane, snapshot);
   cards[0].click();
   await tick();
-  assert.equal(ui.$('attention-view').hidden, false);
-  assert.equal(ui.$('context-pane').value, 'pane-b');
-  assert.equal(ui.$('attention-pane').textContent, 'Codex');
-  assert.equal(ui.$('attention-workspace').textContent, 'Beta project');
-  assert.ok(ui.$('attention-output-console').textContent.includes('/api/panes/pane-b/output'));
+  assert.equal(ui.$('task-drawer').open, false);
+  assert.equal(ui.$('attention-note').hidden, false);
+  assert.equal(ui.selectedPane(), 'pane-b');
+  assert.equal(ui.$('agent-heading').textContent, 'Codex');
+  assert.match(ui.$('agent-detail').textContent, /Beta project/);
   assert.equal(ui.requests.filter((request) => request.path.endsWith('/output')).at(-1).path, '/api/panes/pane-b/output');
   for (const paneId of ['pane-a', 'pane-c']) {
-    ui.click('tab-overview');
-    ui.$('task-list').querySelector(`[data-open-pane="${paneId}"]`).click();
+    ui.selectPane(paneId);
     await tick();
-    assert.equal(ui.$('output-view').hidden, false);
-    assert.equal(ui.$('context-pane').value, paneId);
-    assert.ok(ui.$('output-console').textContent.includes(`/api/panes/${paneId}/output`));
+    assert.equal(ui.$('attention-note').hidden, true);
+    assert.equal(ui.selectedPane(), paneId);
+    assert.equal(ui.requests.filter((request) => request.path.endsWith('/output')).at(-1).path, `/api/panes/${paneId}/output`);
   }
   assert.equal(ui.requests.some((request) => request.path.startsWith('/api/focus/')), false);
 });
 
-test('overview filters count all tasks and never switch the reply target or show an unrelated preview', async (t) => {
+test('drawer filters count all tasks and never switch the reply target or show an unrelated preview', async (t) => {
   const ui = page(t, { initialState: taskState() });
   await tick();
   const filter = (name) => ui.window.document.querySelector(`[data-filter="${name}"]`);
   const visible = () => [...ui.$('task-list').querySelectorAll('[data-open-pane]')].map((item) => item.dataset.openPane);
-  assert.equal(ui.$('preview-heading').hidden, true);
+  ui.click('task-toggle');
+  const original = ui.$('output-console').firstChild;
   assert.equal(filter('all').querySelector('b').textContent, '3');
   assert.equal(filter('blocked').querySelector('b').textContent, '1');
-  ui.change('context-pane', 'pane-b');
-  await tick();
-  assert.equal(ui.$('output-preview').hidden, false);
   const before = ui.requests.length;
   filter('working').querySelector('b').click();
   assert.deepEqual(visible(), ['pane-a']);
   assert.equal(filter('working').getAttribute('aria-pressed'), 'true');
   assert.equal(filter('all').getAttribute('aria-pressed'), 'false');
-  assert.equal(ui.$('context-pane').value, 'pane-b');
-  assert.equal(ui.$('output-preview').hidden, true);
+  assertTargetIdentity(ui.$('control-target-name').textContent, 'pane-b', taskState());
+  assert.equal(ui.$('output-console').firstChild, original);
+  filter('all').click();
+  ui.type('task-search', ' BeTA ');
+  assert.deepEqual(visible(), ['pane-b', 'pane-c']);
+  ui.type('task-search', 'no results');
+  assert.deepEqual(visible(), []);
+  assert.match(ui.$('task-list').textContent, /未找到/);
+  ui.type('task-search', 'codex');
   filter('blocked').click();
   assert.deepEqual(visible(), ['pane-b']);
-  assert.equal(ui.$('output-preview').hidden, false);
+  ui.type('task-search', '');
   assert.equal(ui.requests.length, before);
   const next = taskState();
   next.panes[2].agent_status = 'done';
@@ -383,24 +394,26 @@ test('unnamed task numbering stays consistent after sorting, filtering and openi
   snapshot.panes[0].agent_status = 'done';
   const ui = page(t, { initialState: snapshot });
   await tick();
+  ui.click('task-toggle');
   ui.window.document.querySelector('[data-filter="working"]').click();
   const card = ui.$('task-list').querySelector('button');
   assert.match(card.textContent, /任务 2/);
   card.querySelector('svg').dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
   await tick();
-  assert.equal(ui.$('app-shell').dataset.panel, 'output');
+  assert.equal(ui.$('task-drawer').open, false);
   assert.equal(ui.$('agent-heading').textContent, '任务 2');
-  assert.equal(ui.$('context-pane').value, 'pane-b');
-  ui.click('tab-overview');
-  assert.equal(ui.$('app-shell').dataset.panel, 'overview');
+  assert.equal(ui.selectedPane(), 'pane-b');
+  ui.click('task-toggle');
+  assert.equal(ui.$('task-drawer').open, true);
   assert.equal(ui.$('task-list').querySelectorAll('button').length, 1);
 });
 
-test('the overview badge reveals blocked work outside the selected pane and clears stale filters', async (t) => {
+test('the task badge reveals blocked work outside the selected pane and clears stale filters', async (t) => {
   const ui = page(t, { initialState: taskState() });
   await tick();
   const badge = ui.$('other-blocked-count');
   assert.equal(badge.hidden, true);
+  ui.click('task-toggle');
   ui.window.document.querySelector('[data-filter="working"]').click();
   ui.$('task-list').querySelector('button').click();
   await tick();
@@ -412,9 +425,9 @@ test('the overview badge reveals blocked work outside the selected pane and clea
   await tick();
   assert.equal(badge.hidden, false);
   badge.click();
-  assert.equal(ui.$('overview-view').hidden, false);
+  assert.equal(ui.$('task-drawer').open, true);
   assert.equal(ui.$('task-list').querySelector('button').dataset.openPane, 'pane-b');
-  assert.equal(ui.$('context-pane').value, 'pane-a');
+  assert.equal(ui.selectedPane(), 'pane-a');
   ui.$('task-list').querySelector('button').click();
   await tick();
   assert.equal(badge.hidden, true);
@@ -424,93 +437,86 @@ test('opening a pane on the computer preserves the mobile task and its output', 
   const snapshot = taskState();
   const ui = page(t, { initialState: snapshot });
   await tick();
-  ui.change('context-pane', 'pane-b');
+  ui.selectPane('pane-b');
   await tick();
   const output = ui.$('output-console').textContent;
-  assert.ok(output.includes('/api/panes/pane-b/output'));
-  ui.click('tab-focus');
+  assert.equal(output, 'Output for Codex');
+  ui.click('output-tools-toggle');
+  ui.click('focus-toggle');
+  assert.equal(ui.$('focus-view').open, true);
   const pending = ui.hold('/api/focus/pane');
   ui.window.document.querySelector('[data-focus-pane="pane-c"]').click();
   assert.deepEqual(JSON.parse(pending.request.options.body), { pane_id: 'pane-c' });
   ui.setState({ ...snapshot, focused_pane_id: 'pane-c', focused_workspace_id: 'workspace-b' });
   pending.respond({ ok: true });
   await tick();
-  assert.equal(ui.$('context-pane').value, 'pane-b');
+  assert.equal(ui.selectedPane(), 'pane-b');
   assertTargetIdentity(ui.$('control-target-name').textContent, 'pane-b', snapshot);
   assertTargetIdentity(ui.$('desktop-focus').textContent, 'pane-c', snapshot);
   assert.equal(ui.$('output-console').textContent, output);
   assert.equal(ui.requests.some((request) => request.path === '/api/panes/pane-c/output'), false);
 });
 
-for (const view of ['overview', 'control']) {
-  test(`a pending output reply cannot pull the user out of the ${view} view`, async (t) => {
+for (const [trigger, panel] of [['task-toggle', 'task-drawer'], ['new-task-toggle', 'new-task']]) {
+  test(`a pending output reply cannot pull the user out of ${panel}`, async (t) => {
     const ui = page(t);
-    await tick();
-    ui.click('tab-output');
     await tick();
     const pending = ui.hold('/api/panes/pane-a/output');
     ui.click('output-refresh');
-    ui.click(`tab-${view}`);
-    assert.equal(ui.$(`${view}-view`).hidden, false);
-    pending.respond({ text: 'Output received after changing views' });
+    ui.click(trigger);
+    assert.equal(ui.$(panel).open, true);
+    const focus = ui.window.document.activeElement;
+    pending.respond({ text: 'Progress in the background' });
     await tick();
-    assert.equal(ui.$(`${view}-view`).hidden, false);
-    assert.equal(ui.$('output-view').hidden, true);
-    assert.equal(ui.$(`tab-${view}`).getAttribute('aria-selected'), 'true');
-    assert.ok(ui.$('output-console').textContent.includes('Output received after changing views'));
+    assert.equal(ui.$(panel).open, true);
+    assert.equal(ui.$(trigger).getAttribute('aria-expanded'), 'true');
+    assert.equal(ui.window.document.activeElement, focus);
+    assert.equal(ui.$('output-console').textContent, 'Progress in the background');
   });
 }
 
 for (const status of ['blocked', 'done']) {
-  test(`${status} attention places output before reply controls and keeps advanced actions collapsed`, async (t) => {
+  test(`${status} attention opens the correct conversation with advanced actions collapsed`, async (t) => {
     const snapshot = taskState();
     snapshot.panes.find((pane) => pane.pane_id === 'pane-b').agent_status = status;
     const ui = page(t, { initialState: snapshot, url: `http://localhost/?view=attention&pane=pane-b&workspace=workspace-b&status=${status}` });
     await tick();
     const follows = ui.window.Node.DOCUMENT_POSITION_FOLLOWING;
-    assert.equal(ui.$('attention-view').hidden, false);
-    for (const id of ['attention-control-heading', 'attention-control-slot']) {
-      assert.ok(ui.$('attention-output-block').compareDocumentPosition(ui.$(id)) & follows, `output must precede ${id} in the DOM`);
-    }
-    assert.equal(ui.$('control-surface').parentElement, ui.$('attention-control-slot'));
-    assert.ok(ui.$('input-form').compareDocumentPosition(ui.$('prompt-form')) & follows);
-    assert.equal(ui.$('input-form').closest('details'), null, 'terminal replies stay directly available');
-    const promptDetails = ui.$('prompt-form').closest('details');
-    assert.ok(promptDetails, 'new tasks belong in a details disclosure');
-    assert.equal(promptDetails.open, false);
-    const extraKeys = ui.window.document.querySelector('[data-input-key="escape"]').closest('details');
-    assert.ok(extraKeys, 'extra terminal keys belong in a details disclosure');
-    assert.equal(extraKeys.open, false);
-    const enter = ui.window.document.querySelector('[data-input-key="enter"]');
-    assert.equal(enter.closest('details'), extraKeys);
-    assert.equal(ui.$('reply-button').closest('details'), null);
+    assert.equal(ui.selectedPane(), 'pane-b');
+    assert.equal(ui.$('attention-note').hidden, false);
+    assert.equal(ui.$('attention-keys').hidden, status !== 'blocked');
+    assert.ok(ui.$('output-console').compareDocumentPosition(ui.$('input-form')) & follows);
+    assert.equal(ui.$('prompt-form').closest('dialog').open, false);
+    assert.equal(ui.$('terminal-keys').hidden, true);
     assert.equal(ui.$('reply-button').disabled, true);
+    assert.equal(ui.$('input-text').disabled, false);
+    assert.deepEqual(ui.requests.filter(({ path }) => path.endsWith('/output')).map(({ path }) => path), ['/api/panes/pane-b/output']);
+    ui.click('attention-dismiss');
+    assert.equal(ui.$('attention-note').hidden, true);
+    assert.equal(ui.selectedPane(), 'pane-b');
+    assert.equal(ui.window.location.search, '');
   });
 }
 
 test('terminal tools share the screen one at a time and closing them preserves drafts', async (t) => {
   const ui = page(t, { initialState: taskState() });
   await tick();
-  const shell = ui.$('app-shell');
   for (const pane of ['pane-a', 'pane-b']) {
-    ui.$('task-list').querySelector(`[data-open-pane="${pane}"]`).click();
+    ui.selectPane(pane);
     await tick();
-    assert.equal(shell.dataset.panel, pane === 'pane-a' ? 'output' : 'attention');
-    assert.ok(shell.classList.contains('terminal-mode'));
     assert.equal(ui.$('output-tools-toggle').getAttribute('aria-expanded'), 'false');
     assert.equal(ui.$('input-tools-toggle').getAttribute('aria-expanded'), 'false');
-    ui.$('input-text').value = '草稿';
-    ui.click('input-tools-toggle');
-    assert.ok(ui.$('terminal-keys').open);
-    assert.ok(shell.classList.contains('show-input-tools'));
+    ui.type('input-text', '草稿');
+    ui.click(pane === 'pane-b' ? 'attention-keys' : 'input-tools-toggle');
+    assert.equal(ui.$('terminal-keys').hidden, false);
+    assert.equal(ui.$('input-tools-toggle').getAttribute('aria-expanded'), 'true');
     ui.click('output-tools-toggle');
     assert.equal(ui.$('input-tools-toggle').getAttribute('aria-expanded'), 'false');
-    assert.equal(ui.$('terminal-keys').open, false);
-    assert.ok(shell.classList.contains('show-output-tools'));
+    assert.equal(ui.$('terminal-keys').hidden, true);
+    assert.equal(ui.$('options-panel').open, true);
     assert.equal(ui.$('input-text').value, '草稿');
-    ui.click('tab-overview');
-    assert.equal(shell.classList.contains('terminal-mode'), false);
-    assert.equal(shell.classList.contains('show-output-tools'), false);
+    ui.$('options-panel').querySelector('[data-close]').click();
+    assert.equal(ui.$('options-panel').open, false);
   }
   assert.equal(ui.requests.some(({ path }) => path.startsWith('/api/control/')), false);
 });
@@ -524,10 +530,8 @@ test('console reflow keeps following output until the reader scrolls back', asyn
     };
   } });
   await tick();
-  ui.click('tab-output');
-  await tick();
-  const target = ui.$('output-console');
-  const sync = ui.$('output-view').querySelector('.output-sync');
+  const target = ui.$('output-scroll');
+  const jump = ui.$('output-jump-latest');
   let height = 700;
   Object.defineProperties(target, {
     scrollHeight: { value: 1200 },
@@ -538,11 +542,11 @@ test('console reflow keeps following output until the reader scrolls back', asyn
   height = 350;
   target.dispatchEvent(new ui.window.Event('scroll'));
   resize([{ target }]);
-  assert.equal(sync.hasAttribute('data-paused'), false);
+  assert.equal(jump.hidden, true);
   assert.equal(target.scrollTop, target.scrollHeight);
   target.scrollTop = 200;
   target.dispatchEvent(new ui.window.Event('scroll'));
-  assert.ok(sync.hasAttribute('data-paused'));
+  assert.equal(jump.hidden, false);
   height = 600;
   resize([{ target }]);
   assert.equal(target.scrollTop, 200);
@@ -551,7 +555,7 @@ test('console reflow keeps following output until the reader scrolls back', asyn
 test('reply and Enter sends the selected pane, text, and enter key through the existing input API', async (t) => {
   const ui = page(t, { initialState: taskState() });
   await tick();
-  ui.$('task-list').querySelector('[data-open-pane="pane-b"]').click();
+  ui.selectPane('pane-b');
   await tick();
   ui.type('input-text', 'yes，继续');
   ui.click('reply-button');
@@ -560,7 +564,7 @@ test('reply and Enter sends the selected pane, text, and enter key through the e
   assert.equal(inputs.length, 1);
   assert.equal(inputs[0].options.method, 'POST');
   assert.deepEqual(JSON.parse(inputs[0].options.body), { pane_id: 'pane-b', text: 'yes，继续', keys: ['enter'] });
-  assert.equal(ui.$('attention-view').hidden, false);
+  assert.equal(ui.$('attention-note').hidden, false);
   assert.equal(ui.$('input-text').value, '');
   assert.equal(ui.$('reply-button').disabled, true);
   assert.equal(ui.requests.some((request) => request.path === '/api/control/prompt' || request.path.startsWith('/api/focus/')), false);
@@ -592,13 +596,14 @@ test('blank replies never send Enter, while the explicit key preserves the curre
 });
 
 // Capture longer timers without slowing down DOM boot or the test runner.
-function timedPage(t) {
+function timedPage(t, options = {}) {
   const timers = new Map();
-  const ui = page(t, { beforeBoot(window) {
+  const ui = page(t, { ...options, beforeBoot(window) {
+    options.beforeBoot?.(window);
     const set = window.setTimeout;
     const clear = window.clearTimeout;
     window.setTimeout = (fn, delay, ...args) => {
-      if (delay < 400 || !delay) return set(fn, delay, ...args);
+      if (delay < 80 || !delay) return set(fn, delay, ...args);
       const id = Symbol();
       timers.set(id, { delay, fn: () => fn(...args) });
       return id;
@@ -619,13 +624,10 @@ function timedPage(t) {
 test('output follows a running task without events, preserves text during slow reads and backs off on failure', async (t) => {
   const ui = timedPage(t);
   await tick();
-  assert.equal(ui.hasDelay(3000), false);
-  ui.click('tab-output');
-  await tick();
-  assert.equal(ui.$('control-surface').parentElement, ui.$('output-control-slot'));
+  assert.equal(ui.hasDelay(3000), true);
   const output = ui.$('output-console');
   const first = output.firstChild;
-  const status = ui.$('output-view').querySelector('[data-output-status]');
+  const status = ui.$('output-status');
   const slow = ui.hold('/api/panes/pane-a/output');
   ui.fire(3000);
   assert.ok(slow.request);
@@ -640,28 +642,28 @@ test('output follows a running task without events, preserves text during slow r
   retry.respond({ text: '新的进度' });
   await tick();
   assert.equal(output.textContent, '新的进度');
-  assert.match(status.textContent, /自动更新/);
+  assert.match(status.textContent, /更新于/);
   assert.equal(JSON.stringify(ui.cache()).includes('新的进度'), false);
-  ui.change('context-pane', 'pane-b');
+  ui.selectPane('pane-b');
   await tick();
   assert.equal(ui.hasDelay(3000), false);
   assert.equal(ui.hasDelay(10000), true);
-  ui.click('tab-overview');
+  ui.click('output-tools-toggle');
+  ui.click('output-follow');
   assert.equal(ui.hasDelay(10000), false);
 });
 
 test('scroll, pause, clear and backgrounding suspend output until the user resumes', async (t) => {
   const ui = timedPage(t);
   await tick();
-  ui.click('tab-output');
-  await tick();
-  const follow = ui.$('output-view').querySelector('[data-output-follow]');
+  const follow = ui.$('output-follow');
+  const scroll = ui.$('output-scroll');
   const output = ui.$('output-console');
   const first = output.textContent;
   const pending = ui.hold('/api/panes/pane-a/output');
   ui.fire(3000);
-  Object.defineProperty(output, 'scrollHeight', { value: 500 });
-  output.dispatchEvent(new ui.window.Event('scroll'));
+  Object.defineProperty(scroll, 'scrollHeight', { value: 500 });
+  scroll.dispatchEvent(new ui.window.Event('scroll'));
   assert.equal(pending.request.options.signal.aborted, true);
   pending.respond({ text: 'discard me' });
   await tick();
@@ -671,8 +673,10 @@ test('scroll, pause, clear and backgrounding suspend output until the user resum
   ui.click('output-jump-latest');
   await tick();
   assert.equal(ui.hasDelay(3000), true);
+  ui.click('output-tools-toggle');
   follow.click();
   assert.equal(ui.hasDelay(3000), false);
+  ui.click('output-tools-toggle');
   follow.click();
   await tick();
   const { document } = ui.window;
@@ -686,6 +690,7 @@ test('scroll, pause, clear and backgrounding suspend output until the user resum
   visibility(false);
   await tick();
   assert.equal(ui.hasDelay(3000), true);
+  ui.click('output-tools-toggle');
   ui.click('clear-output');
   const reads = () => ui.requests.filter((req) => req.path.endsWith('/output')).length;
   const count = reads();
@@ -698,8 +703,6 @@ test('scroll, pause, clear and backgrounding suspend output until the user resum
 
 test('output reconnect waits for state and an expired background read clears the page', async (t) => {
   const ui = timedPage(t);
-  await tick();
-  ui.click('tab-output');
   await tick();
   ui.connectivity(false);
   assert.equal(ui.hasDelay(3000), false);
@@ -722,9 +725,8 @@ test('output reconnect waits for state and an expired background read clears the
 test('terminal keys leave drafts untouched and a reply refreshes the same output panel', async (t) => {
   const ui = timedPage(t);
   await tick();
-  ui.click('tab-output');
-  await tick();
   ui.type('input-text', '继续');
+  ui.click('input-tools-toggle');
   ui.window.document.querySelector('[data-input-key="up"]').click();
   await tick();
   const body = () => JSON.parse(ui.requests.filter((req) => req.path === '/api/control/input').at(-1).options.body);
@@ -739,36 +741,35 @@ test('terminal keys leave drafts untouched and a reply refreshes the same output
   next.respond({ text: '已继续' });
   await tick();
   assert.equal(ui.$('output-console').textContent, '已继续');
-  assert.equal(ui.$('output-view').hidden, false);
+  assert.equal(ui.$('output-console').hidden, false);
 });
 
 for (const field of ['input', 'prompt']) {
   test(`${field} drafts stay with their pane across navigation and delayed submissions`, async (t) => {
     const ui = page(t);
     await tick();
-    ui.click('tab-output');
     const editor = ui.$(`${field}-text`);
     editor.value = '草稿 A';
-    ui.change('context-pane', 'pane-b');
+    ui.selectPane('pane-b');
     assert.equal(editor.value, '');
     editor.value = '草稿 B';
-    ui.change('context-pane', 'pane-a');
+    ui.selectPane('pane-a');
     assert.equal(editor.value, '草稿 A');
     const pending = ui.hold(`/api/control/${field}`);
     ui.submit(`${field}-form`);
     editor.value = '下一条指令';
-    ui.change('context-pane', 'pane-b');
+    ui.selectPane('pane-b');
     pending.respond({ ok: true });
     await tick();
     assert.equal(editor.value, '草稿 B');
-    ui.change('context-pane', 'pane-a');
+    ui.selectPane('pane-a');
     assert.equal(editor.value, '下一条指令');
     assert.ok(!JSON.stringify(ui.window.localStorage).includes('草稿'));
     ui.click('logout-button');
     await tick();
     ui.login();
     await tick();
-    ui.change('context-pane', 'pane-b');
+    ui.selectPane('pane-b');
     assert.equal(editor.value, '');
   });
 }
@@ -776,32 +777,61 @@ for (const field of ['input', 'prompt']) {
 test('a closed selected task cannot silently redirect a draft to the next task', async (t) => {
   const ui = page(t);
   await tick();
-  ui.click('tab-output');
   ui.$('input-text').value = '只给 A';
   ui.setState({ ...state(), focused_pane_id: 'pane-b', panes: state().panes.slice(1) });
   ui.click('refresh-button');
   await tick();
-  assert.equal(ui.$('context-pane').value, 'pane-a');
+  assert.equal(ui.selectedPane(), undefined);
+  assert.equal(ui.$('empty-title').textContent, '任务已不可用');
+  assert.equal(ui.$('input-text').value, '只给 A');
+  assert.equal(ui.$('input-text').disabled, true);
+  assert.equal(ui.$('output-console').textContent, '');
   assert.equal(ui.$('input-text-button').disabled, true);
   ui.submit('input-form');
   assert.ok(!ui.requests.some((req) => req.path === '/api/control/input'));
-  ui.change('context-pane', 'pane-b');
+  ui.selectPane('pane-b');
   assert.equal(ui.$('input-text').value, '');
 });
 
-test('desktop and mobile navigation name computer display and replies consistently with one output refresh entry', async (t) => {
+for (const field of ['input', 'prompt']) {
+  test(`a missing ${field} target blocks further sends while its existence is rechecked`, async (t) => {
+    const ui = page(t);
+    await tick();
+    if (field === 'prompt') ui.click('new-task-toggle');
+    ui.type(`${field}-text`, '只给 A');
+    const pending = ui.hold(`/api/control/${field}`);
+    const snapshot = ui.hold('/api/state');
+    ui.submit(`${field}-form`);
+    pending.respond({ error: { code: 'pane_not_found' } }, field === 'input' ? 404 : 409);
+    await snapshot.waitForRequest();
+    assert.equal(ui.$('reply-button').disabled, true);
+    assert.equal(ui.$('prompt-button').disabled, true);
+    ui.submit(`${field}-form`);
+    snapshot.respond({ ...state(), panes: state().panes.slice(1) });
+    await tick();
+    assert.equal(ui.selectedPane(), undefined);
+    assert.equal(ui.$(`${field}-text`).value, '只给 A');
+    assert.equal(ui.$(`${field}-text`).disabled, true);
+    if (field === 'prompt') assert.match(ui.$('prompt-status').textContent, /已关闭/);
+    assert.equal(ui.requests.filter((req) => req.path.startsWith('/api/control/')).length, 1);
+  });
+}
+
+test('a failed send from the previous task cannot take the current task offline', async (t) => {
   const ui = page(t);
   await tick();
-  for (const navigation of ['.tabs', '.mobile-actions']) {
-    const nav = ui.window.document.querySelector(navigation);
-    for (const [view, name] of [['focus', '电脑显示'], ['control', '回复与任务']]) {
-      const button = nav.querySelector(`[data-view="${view}"]`);
-      assert.ok((button.getAttribute('aria-label') || button.textContent).includes(name));
-    }
-  }
-  assert.equal(ui.window.document.querySelector('.utility-rail'), null);
-  assert.equal(ui.$('load-output'), null);
-  assert.equal(ui.$('output-view').querySelectorAll('#output-refresh').length, 1);
+  ui.type('input-text', '给 A');
+  const previous = ui.hold('/api/control/input');
+  ui.click('reply-button');
+  ui.selectPane('pane-b');
+  ui.type('input-text', '给 B');
+  previous.respond({}, 404);
+  await tick();
+  assert.equal(ui.$('reply-button').disabled, false);
+  assert.equal(ui.$('input-error').textContent, '');
+  assert.equal(ui.$('input-text').value, '给 B');
+  assert.match(ui.$('toast').textContent, /Pane A/);
+  assert.equal(ui.requests.filter((req) => req.path === '/api/state').length, 1);
 });
 
 test('offline startup restores marked cached state without extending its lifetime', async (t) => {
@@ -811,7 +841,7 @@ test('offline startup restores marked cached state without extending its lifetim
   assert.equal(ui.$('app-shell').hidden, false);
   assert.equal(ui.$('connection-label').textContent, '离线');
   assert.equal(ui.$('prompt-button').disabled, true);
-  assert.equal(ui.$('context-pane').value, 'pane-a');
+  assert.equal(ui.selectedPane(), 'pane-a');
   assert.deepEqual(JSON.parse(ui.window.localStorage.getItem(CACHE_KEY)), cacheRecord);
   assert.equal(ui.requests.some((request) => request.path === '/api/state'), false);
   assert.equal(ui.streams.length, 0);
@@ -839,16 +869,45 @@ test('a current startup 401 clears the cached snapshot and session marker', asyn
   assert.equal(ui.streams.length, 0);
 });
 
-test('a temporary startup failure restores cached state without rewriting it', async (t) => {
+test('a temporary startup failure preserves the cache, then retries and starts the live session', async (t) => {
   const cacheRecord = { saved_at: new Date(Date.now() - 60_000).toISOString(), data: state('fallback-cache') };
-  const ui = page(t, { bootPending: true, cacheRecord, sessionMarker: true });
+  const ui = timedPage(t, { bootPending: true, cacheRecord, sessionMarker: true, ownerSession: true });
   ui.boot.respond({}, 503);
   await tick();
   assert.equal(ui.$('app-shell').hidden, false);
   assert.equal(ui.$('connection-label').textContent, '离线');
   assert.equal(ui.$('prompt-button').disabled, true);
   assert.deepEqual(JSON.parse(ui.window.localStorage.getItem(CACHE_KEY)), cacheRecord);
+  assert.equal(ui.streams.length, 0);
+  assert.equal(ui.$('diagnostics-details').hidden, true);
+  ui.fire(5000);
+  await tick();
+  assert.equal(ui.cache().version, 'initial');
+  assert.equal(ui.$('prompt-button').disabled, false);
+  assert.equal(ui.$('diagnostics-details').hidden, false);
+  assert.equal(ui.$('output-console').textContent, 'Output for Pane A');
+  assert.equal(ui.streams.length, 1);
+  assert.equal(ui.hasDelay(5000), false);
 });
+
+for (const source of ['drawer', 'notification']) {
+  test(`a cached ${source} selection becomes the remembered task after a live snapshot`, async (t) => {
+    const ui = page(t, {
+      initialOnline: false, sessionMarker: true,
+      cacheRecord: { saved_at: new Date().toISOString(), data: state('cached') },
+      url: source === 'drawer' ? 'http://localhost/' : 'http://localhost/?view=attention&pane=pane-b',
+      beforeBoot(window) { window.localStorage.setItem(LAST_TASK_KEY, 'pane-a'); },
+    });
+    await tick();
+    if (source === 'drawer') ui.selectPane('pane-b');
+    assert.equal(ui.selectedPane(), 'pane-b');
+    assert.equal(ui.window.localStorage.getItem(LAST_TASK_KEY), 'pane-a');
+    ui.connectivity(true);
+    await tick();
+    assert.equal(ui.window.localStorage.getItem(LAST_TASK_KEY), 'pane-b');
+    assert.equal(ui.$('output-console').textContent, 'Output for Pane B');
+  });
+}
 
 test('a startup response received after going offline cannot mark cached state connected', async (t) => {
   const cacheRecord = { saved_at: new Date().toISOString(), data: state('before-disconnect') };
@@ -861,6 +920,54 @@ test('a startup response received after going offline cannot mark cached state c
   assert.equal(ui.$('prompt-button').disabled, true);
   assert.equal(ui.cache()?.version, 'before-disconnect');
   assert.equal(ui.streams.length, 0);
+});
+
+for (const marked of [true, false]) {
+  test(`a network change during startup invalidates the original probe (cache ${marked})`, async (t) => {
+    const ui = page(t, { bootPending: true, sessionMarker: marked,
+      cacheRecord: { saved_at: new Date().toISOString(), data: state('cached') } });
+    const fresh = ui.hold('/api/state');
+    ui.connectivity(false);
+    assert.equal(ui.boot.request.options.signal.aborted, true);
+    assert.equal(ui.$('app-shell').hidden, !marked);
+    ui.connectivity(true);
+    ui.boot.respond(state('stale'));
+    await fresh.waitForRequest();
+    assert.equal(ui.$('prompt-button').disabled, true);
+    assert.equal(ui.cache().version, 'cached');
+    assert.equal(ui.requests.some(({ path }) => path.endsWith('/output')), false);
+    fresh.respond(state('fresh'));
+    await tick();
+    assert.equal(ui.cache().version, 'fresh');
+    assert.equal(ui.$('prompt-button').disabled, false);
+    assert.equal(ui.streams.length, 1);
+  });
+}
+
+test('returning to the foreground revalidates the task before accepting input or reading output', async (t) => {
+  const ui = page(t);
+  await tick();
+  ui.type('input-text', '继续');
+  const stale = ui.hold('/api/state');
+  ui.click('refresh-button');
+  const fresh = ui.hold('/api/state');
+  const { document } = ui.window;
+  for (const hidden of [true, false]) {
+    Object.defineProperty(document, 'hidden', { value: hidden, configurable: true });
+    Object.defineProperty(document, 'visibilityState', { value: hidden ? 'hidden' : 'visible', configurable: true });
+    document.dispatchEvent(new ui.window.Event('visibilitychange'));
+  }
+  assert.equal(stale.request.options.signal.aborted, true);
+  assert.equal(ui.$('reply-button').disabled, true);
+  stale.respond(state('stale'));
+  await tick();
+  assert.equal(ui.cache().version, 'initial');
+  assert.equal(ui.requests.filter(({ path }) => path.endsWith('/output')).length, 1);
+  fresh.respond({ ...state('fresh'), panes: state().panes.slice(1) });
+  await tick();
+  assert.equal(ui.$('reply-button').disabled, true);
+  assert.equal(ui.$('input-text').value, '继续');
+  assert.equal(ui.$('empty-title').textContent, '任务已不可用');
 });
 
 test('logout discards late state and SSE events without restoring cleared cache or scheduling reads', async (t) => {
@@ -983,8 +1090,8 @@ test('notification login interrupted by offline state loading restores its targe
   assert.equal(ui.$('prompt-button').disabled, true);
   ui.connectivity(true);
   await tick();
-  assert.equal(ui.$('attention-view').hidden, false);
-  assert.equal(ui.$('context-pane').value, 'pane-b');
+  assert.equal(ui.$('attention-note').hidden, false);
+  assert.equal(ui.selectedPane(), 'pane-b');
   assert.equal(ui.$('prompt-button').disabled, false);
 });
 
@@ -1021,6 +1128,73 @@ test('SSE readiness after reconnect cannot enable controls before the fresh snap
   assert.equal(ui.$('prompt-button').disabled, false);
 });
 
+test('a stalled reconnect times out and retries without submitting the pending draft', async (t) => {
+  const ui = timedPage(t);
+  await tick();
+  ui.type('input-text', '等网络恢复再发');
+  ui.connectivity(false);
+  const stalled = ui.hold('/api/state', { honorAbort: true });
+  ui.connectivity(true);
+  await stalled.waitForRequest();
+  ui.fire(10000);
+  await tick();
+  assert.equal(stalled.request.options.signal.aborted, true);
+  assert.equal(ui.$('reply-button').disabled, true);
+  assert.equal(ui.hasDelay(5000), true);
+  ui.fire(5000);
+  await tick();
+  assert.equal(ui.$('reply-button').disabled, false);
+  assert.equal(ui.$('input-text').value, '等网络恢复再发');
+  assert.equal(ui.requests.some(({ options }) => options.method === 'POST'), false);
+});
+
+for (const event of ['error', 'resync_required']) {
+  test(`SSE ${event} supersedes pending reads and keeps replies disabled until resynchronized`, async (t) => {
+    const ui = timedPage(t);
+    await tick();
+    ui.type('input-text', '继续');
+    const stale = ui.hold('/api/state');
+    ui.click('refresh-button');
+    const fresh = ui.hold('/api/state');
+    ui.streams.at(-1).emit(event, { context: { reason: 'replay_gap', generation: 'replacement' } });
+    assert.equal(stale.request.options.signal.aborted, true);
+    assert.equal(ui.$('reply-button').disabled, true);
+    stale.respond(state('late'));
+    await fresh.waitForRequest();
+    if (event === 'resync_required') {
+      ui.fire(80);
+      assert.equal(ui.streams.at(-1).url, '/api/stream?generation=replacement&reset=1');
+    }
+    assert.equal(ui.cache().version, 'initial');
+    assert.equal(ui.$('reply-button').disabled, true);
+    fresh.respond(state('fresh'));
+    await tick();
+    assert.equal(ui.cache().version, 'fresh');
+    assert.equal(ui.$('reply-button').disabled, false);
+    assert.equal(ui.$('input-text').value, '继续');
+  });
+}
+
+test('a missing output rechecks the task and backs off if the state still lists it', async (t) => {
+  const ui = timedPage(t);
+  await tick();
+  ui.type('input-text', '待确认');
+  const missing = ui.hold('/api/panes/pane-a/output');
+  const snapshot = ui.hold('/api/state');
+  ui.fire(3000);
+  missing.respond({}, 404);
+  await snapshot.waitForRequest();
+  assert.equal(ui.$('reply-button').disabled, true);
+  snapshot.respond(state());
+  await tick();
+  assert.equal(ui.hasDelay(15000), true);
+  assert.equal(ui.requests.filter((item) => item.path.endsWith('/output')).length, 2);
+  ui.fire(15000);
+  await tick();
+  assert.equal(ui.$('output-error').textContent, '');
+  assert.equal(ui.hasDelay(3000), true);
+});
+
 test('an expired current login reports an error and permits another attempt', async (t) => {
   const ui = page(t, { signedIn: false });
   await tick();
@@ -1032,6 +1206,96 @@ test('an expired current login reports an error and permits another attempt', as
   assert.equal(ui.$('app-shell').hidden, true);
   assert.notEqual(ui.$('login-error').textContent, '');
   assert.equal(ui.$('login-button').disabled, false);
+});
+
+for (const request of ['input', 'prompt', 'diagnostics']) {
+  test(`an expired ${request} response clears private state even while output is paused`, async (t) => {
+    const ui = page(t, { ownerSession: true });
+    await tick();
+    ui.click('output-tools-toggle');
+    ui.click('output-follow');
+    assert.equal(ui.$('output-jump-latest').hidden, false);
+    ui.type('input-text', '私密草稿');
+    const pending = ui.hold(request === 'diagnostics' ? '/api/diagnostics' : `/api/control/${request}`);
+    if (request === 'diagnostics') {
+      ui.click('output-tools-toggle');
+      ui.$('diagnostics-details').open = true;
+    } else if (request === 'prompt') {
+      ui.click('new-task-toggle');
+      ui.type('prompt-text', '私密任务');
+      ui.click('prompt-button');
+    } else ui.click('reply-button');
+    await pending.waitForRequest();
+    pending.respond({}, 401);
+    await tick();
+    assert.equal(ui.$('app-shell').hidden, true);
+    assert.equal(ui.window.document.querySelector('dialog[open]'), null);
+    assert.match(ui.$('login-error').textContent, /过期/);
+    assert.equal(ui.cache(), undefined);
+    assert.equal(ui.$('diagnostics-output').textContent, '');
+    assert.equal(ui.$('input-text').value, '');
+    assert.equal(ui.$('prompt-text').value, '');
+    assert.equal(ui.$('output-console').textContent, '');
+  });
+}
+
+function mockNotifications(window, requestPermission, subscription = null) {
+  const registration = Object.assign(new window.EventTarget(), {
+    pushManager: { getSubscription: async () => subscription },
+  });
+  window.navigator.serviceWorker = Object.assign(new window.EventTarget(), {
+    getRegistration: async () => registration, register: async () => registration, ready: Promise.resolve(registration),
+  });
+  window.PushManager = class {};
+  window.Notification = { requestPermission };
+  window.crypto.subtle = { digest: async () => new Uint8Array(32).buffer };
+}
+
+test('a notification permission prompt cannot finish setup in a different login', async (t) => {
+  let grant;
+  const ui = page(t, { beforeBoot(window) {
+    mockNotifications(window, () => new Promise((resolve) => { grant = resolve; }));
+  } });
+  await tick();
+  ui.click('output-tools-toggle');
+  ui.click('notification-toggle');
+  ui.click('push-button');
+  assert.equal(typeof grant, 'function');
+  ui.click('refresh-button');
+  await tick();
+  assert.equal(ui.$('push-button').disabled, true);
+  ui.$('push-card').close();
+  ui.click('output-tools-toggle');
+  ui.click('logout-button');
+  await tick();
+  ui.login();
+  await tick();
+  grant('granted');
+  await tick();
+  assert.equal(ui.requests.some(({ path }) => path.startsWith('/api/push/')), false);
+  assert.equal(ui.$('push-button').disabled, false);
+  assert.equal(ui.$('push-delivery-status'), null);
+  assert.equal(ui.$('toast').hidden, true);
+});
+
+test('an expired push status clears the active login and stops polling', async (t) => {
+  const ui = timedPage(t, { beforeBoot(window) {
+    mockNotifications(window, async () => 'granted', { endpoint: 'https://example.test/fixture' });
+  } });
+  await tick();
+  const pending = ui.hold('/api/push/status');
+  ui.click('output-tools-toggle');
+  ui.click('notification-toggle');
+  await pending.waitForRequest();
+  pending.respond({}, 401);
+  await tick();
+  assert.equal(ui.$('app-shell').hidden, true);
+  assert.equal(ui.$('push-delivery-status'), null);
+  // The single request's AbortSignal also uses a five-second timer in jsdom.
+  ui.fire(5000);
+  await tick();
+  assert.equal(ui.requests.filter(({ path }) => path === '/api/push/status').length, 1);
+  assert.equal(ui.hasDelay(5000), false);
 });
 
 test('a failed manual refresh shows feedback without an unhandled rejection and can recover', async (t) => {
@@ -1070,7 +1334,7 @@ for (const action of ['prompt', 'input', 'focus']) {
     await tick();
     assert.equal(ui.$('prompt-text').value, 'new task');
     assert.equal(ui.$('input-text').value, 'new input');
-    assert.equal(ui.$('context-pane').value, 'pane-a');
+    assert.equal(ui.selectedPane(), 'pane-a');
     assert.equal(ui.requests.filter((r) => r.path === '/api/state').length, count);
   });
 }
@@ -1080,13 +1344,14 @@ test('rapid pane changes retain the latest output even when replies arrive in re
   await tick();
   const first = ui.hold('/api/panes/pane-a/output');
   const second = ui.hold('/api/panes/pane-b/output');
-  ui.change('context-pane', 'pane-a');
-  ui.change('context-pane', 'pane-b');
+  ui.click('output-refresh');
+  ui.selectPane('pane-b');
+  assert.equal(first.request.options.signal.aborted, true);
   second.respond({ text: 'Output B' });
   await tick();
   first.respond({ text: 'Output A' });
   await tick();
-  assert.equal(ui.$('context-pane').value, 'pane-b');
+  assert.equal(ui.selectedPane(), 'pane-b');
   assert.ok(ui.window.document.body.textContent.includes('Output B'));
   assert.ok(!ui.window.document.body.textContent.includes('Output A'));
 });
@@ -1095,10 +1360,9 @@ for (const view of ['output', 'attention']) {
   test(`${view} refresh is enabled again after output succeeds or fails`, async (t) => {
     const ui = page(t, { url: view === 'attention' ? 'http://localhost/?view=attention&pane=pane-a' : 'http://localhost/' });
     await tick();
-    const button = view === 'attention' ? 'attention-output-refresh' : 'output-refresh';
+    const button = 'output-refresh';
     const pending = ui.hold('/api/panes/pane-a/output');
-    ui.change('context-pane', 'pane-a');
-    if (view === 'attention') ui.click(button);
+    ui.click(button);
     assert.equal(ui.$(button).disabled, true);
     pending.respond({ text: 'Latest output' });
     await tick();
@@ -1112,52 +1376,316 @@ for (const view of ['output', 'attention']) {
   });
 }
 
-for (const action of ['deselect', 'clear']) {
+for (const action of ['close', 'clear']) {
   test(`${action} discards output already in flight`, async (t) => {
     const ui = page(t);
     await tick();
     const pending = ui.hold('/api/panes/pane-a/output');
-    ui.change('context-pane', 'pane-a');
-    if (action === 'deselect') ui.change('context-pane', '');
-    else ui.click('clear-output');
+    ui.click('output-refresh');
+    if (action === 'close') {
+      ui.setState({ ...state(), panes: state().panes.slice(1) });
+      ui.click('task-toggle');
+      ui.click('refresh-button');
+      await tick();
+    } else {
+      ui.click('output-tools-toggle');
+      ui.click('clear-output');
+    }
+    assert.equal(pending.request.options.signal.aborted, true);
     pending.respond({ text: 'Output that was cleared' });
     await tick();
+    assert.equal(ui.$('output-console').textContent, '');
+    assert.equal(ui.$('copy-output').disabled, true);
     assert.ok(!ui.window.document.body.textContent.includes('Output that was cleared'));
   });
 }
 
-test('notification menu and keyboard tabs update visibility, focus, and ARIA state', async (t) => {
+test('notification options, keypad and drawer buttons update focus and ARIA state', async (t) => {
   const ui = page(t);
   await tick();
+  ui.$('output-tools-toggle').focus();
+  ui.click('output-tools-toggle');
   ui.click('notification-toggle');
-  assert.equal(ui.$('push-card').hidden, false);
+  await tick();
+  assert.equal(ui.$('options-panel').open, false);
+  assert.equal(ui.$('push-card').open, true);
   assert.equal(ui.$('notification-toggle').getAttribute('aria-expanded'), 'true');
+  assert.equal(ui.window.document.activeElement, ui.$('push-card').querySelector('[data-close]'));
+  ui.$('push-card').querySelector('[data-close]').click();
+  await tick();
+  assert.equal(ui.$('notification-toggle').getAttribute('aria-expanded'), 'false');
+  assert.equal(ui.window.document.activeElement, ui.$('output-tools-toggle'));
+  ui.click('input-tools-toggle');
+  assert.equal(ui.window.document.activeElement, ui.$('terminal-keys'));
+  assert.equal(ui.$('attention-keys').getAttribute('aria-expanded'), 'true');
   ui.window.document.dispatchEvent(new ui.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  assert.equal(ui.$('push-card').hidden, true);
-  assert.equal(ui.window.document.activeElement, ui.$('notification-toggle'));
-  ui.click('notification-toggle');
-  ui.window.document.body.click();
-  assert.equal(ui.$('push-card').hidden, true);
-  const tabs = [...ui.window.document.querySelectorAll('[role="tab"]')].filter((tab) => !tab.hidden);
-  tabs[0].dispatchEvent(new ui.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-  assert.equal(tabs[1].getAttribute('aria-selected'), 'true');
-  assert.equal(tabs[0].tabIndex, -1);
-  assert.equal(ui.window.document.activeElement, tabs[1]);
-  assert.equal(ui.$(tabs[1].getAttribute('aria-controls')).hidden, false);
+  assert.equal(ui.$('terminal-keys').hidden, true);
+  assert.equal(ui.window.document.activeElement, ui.$('input-tools-toggle'));
+  ui.click('pane-context');
+  assert.equal(ui.$('task-drawer').open, true);
+  assert.equal(ui.$('task-toggle').getAttribute('aria-expanded'), 'true');
+  assert.equal(ui.$('pane-context').getAttribute('aria-expanded'), 'true');
 });
 
-test('keyboard navigation into the attention tab keeps focus in the tablist', async (t) => {
-  const ui = page(t, { url: 'http://localhost/?view=attention&pane=pane-a' });
+for (const [saved, marked, expected] of [
+  ['pane-c', true, 'pane-c'], ['closed', true, 'pane-b'], ['pane-c', false, 'pane-b'],
+]) {
+  test(`home restores only an available, marked task (saved ${saved}, marked ${marked})`, async (t) => {
+    const ui = page(t, { initialState: taskState(), sessionMarker: marked, beforeBoot(window) {
+      window.localStorage.setItem(LAST_TASK_KEY, saved);
+    } });
+    await tick();
+    assert.equal(ui.selectedPane(), expected);
+    assert.equal(ui.window.localStorage.getItem(LAST_TASK_KEY), expected);
+    assert.deepEqual(ui.requests.filter(({ path }) => path.endsWith('/output')).map(({ path }) => path), [`/api/panes/${expected}/output`]);
+    ui.selectPane('pane-a');
+    assert.equal(ui.window.localStorage.getItem(LAST_TASK_KEY), 'pane-a');
+    ui.click('output-tools-toggle');
+    ui.click('logout-button');
+    assert.equal(ui.window.localStorage.getItem(LAST_TASK_KEY), null);
+  });
+}
+
+test('background snapshots preserve the last choice from another tab and keyboard focus in the drawer', async (t) => {
+  const snapshot = state();
+  snapshot.panes[0].title = 'Notes <notes> & "quotes"';
+  const ui = page(t, { initialState: snapshot });
   await tick();
-  const tabs = [...ui.window.document.querySelectorAll('[role="tab"]')].filter((tab) => !tab.hidden);
-  tabs[0].click();
-  tabs[0].focus();
-  tabs[0].dispatchEvent(new ui.window.KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+  ui.window.localStorage.setItem(LAST_TASK_KEY, 'pane-b');
+  ui.click('task-toggle');
+  const card = ui.$('task-list').querySelector('[data-open-pane="pane-a"]');
+  assert.equal(card.querySelector('notes'), null);
+  card.focus();
+  ui.click('refresh-button');
   await tick();
-  assert.equal(ui.window.document.activeElement, ui.$('tab-attention'));
-  ui.window.document.activeElement.dispatchEvent(new ui.window.KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+  assert.equal(ui.window.document.activeElement, card);
+  assert.equal(ui.selectedPane(), 'pane-a');
+  assert.equal(ui.window.localStorage.getItem(LAST_TASK_KEY), 'pane-b');
+  snapshot.panes[0].agent_status = 'blocked';
+  ui.click('refresh-button');
   await tick();
-  assert.equal(ui.window.document.activeElement, tabs[0]);
-  assert.equal(tabs[0].getAttribute('aria-selected'), 'true');
-  assert.equal(ui.$('context-pane').disabled, false, 'leaving attention must unlock the shared pane selector');
+  assert.equal(ui.window.document.activeElement.dataset.openPane, 'pane-a');
+  assert.equal(ui.window.localStorage.getItem(LAST_TASK_KEY), 'pane-b');
+});
+
+test('a notification wins over the last task, while a drawer choice removes only link metadata', async (t) => {
+  const ui = page(t, { initialState: taskState(), sessionMarker: true,
+    url: 'http://localhost/?view=attention&pane=pane-a&event=updated&agent=Old&status=done&workspace=workspace-b&lang=zh#here',
+    beforeBoot(window) { window.localStorage.setItem(LAST_TASK_KEY, 'pane-c'); },
+  });
+  await tick();
+  assert.equal(ui.selectedPane(), 'pane-a');
+  assert.equal(ui.$('agent-heading').textContent, 'Codex');
+  assert.match(ui.$('attention-detail').textContent, /运行中/);
+  assert.doesNotMatch(ui.$('agent-detail').textContent, /已完成|Beta/);
+  assert.equal(ui.window.localStorage.getItem(LAST_TASK_KEY), 'pane-a');
+  ui.type('input-text', '给原任务的回复');
+  ui.selectPane('pane-c');
+  assert.equal(ui.window.location.search, '?lang=zh');
+  assert.equal(ui.window.location.hash, '#here');
+  assert.equal(ui.selectedPane(), 'pane-c');
+  assert.equal(ui.$('attention-note').hidden, true);
+  assert.equal(ui.$('input-text').value, '');
+  ui.selectPane('pane-a');
+  assert.equal(ui.$('input-text').value, '给原任务的回复');
+  assert.equal(ui.requests.some(({ path }) => path.startsWith('/api/focus/')), false);
+});
+
+for (const query of ['view=attention', 'view=attention&pane=missing', 'view=output&pane=missing', 'pane=missing', 'pane=bad%00id']) {
+  test(`an unavailable target in ${query} never falls back to another task`, async (t) => {
+    const ui = page(t, { initialState: taskState(), url: `http://localhost/?${query}`, sessionMarker: true,
+      beforeBoot(window) { window.localStorage.setItem(LAST_TASK_KEY, 'pane-a'); },
+    });
+    await tick();
+    assert.equal(ui.$('empty-title').textContent, '任务已不可用');
+    assert.equal(ui.selectedPane(), undefined);
+    assert.equal(ui.$('new-task-toggle').disabled, true);
+    assert.equal(ui.$('input-text').disabled, true);
+    assert.equal(ui.$('input-tools-toggle').disabled, true);
+    assert.equal(ui.$('reply-button').disabled, true);
+    assert.equal(ui.window.localStorage.getItem(LAST_TASK_KEY), 'pane-a');
+    ui.submit('input-form');
+    ui.submit('prompt-form');
+    ui.click('refresh-button');
+    await tick();
+    assert.equal(ui.requests.some(({ path }) => path.endsWith('/output') || path.startsWith('/api/control/')), false);
+    ui.click('empty-switch');
+    ui.selectPane('pane-c');
+    await tick();
+    assert.equal(ui.selectedPane(), 'pane-c');
+    assert.equal(ui.$('input-text').disabled, false);
+    assert.equal(ui.$('output-console').textContent, 'Output for Claude');
+  });
+}
+
+test('the first task arriving in an empty session can be opened directly without reloading', async (t) => {
+  const ui = page(t, { initialState: { panes: [], workspaces: [] } });
+  await tick();
+  assert.equal(ui.$('empty-title').textContent, '暂无任务');
+  assert.equal(ui.$('input-text').disabled, true);
+  assert.equal(ui.$('output-actions').hidden, true);
+  ui.click('empty-switch');
+  assert.match(ui.$('task-list').textContent, /暂无任务/);
+  ui.setState(state());
+  ui.click('refresh-button');
+  await tick();
+  await tick();
+  assert.equal(ui.$('task-drawer').open, true);
+  assert.equal(ui.selectedPane(), 'pane-a');
+  assert.equal(ui.$('output-console').textContent, 'Output for Pane A');
+  assert.equal(ui.$('input-text').disabled, false);
+});
+
+test('a dismissed warning stays hidden until a new intervention is needed', async (t) => {
+  const ui = page(t, { initialState: taskState() });
+  await tick();
+  ui.click('attention-dismiss');
+  ui.click('refresh-button');
+  await tick();
+  assert.equal(ui.$('attention-note').hidden, true);
+  const active = taskState();
+  active.panes[2].agent_status = 'working';
+  ui.setState(active);
+  ui.click('refresh-button');
+  await tick();
+  assert.equal(ui.$('attention-note').hidden, true);
+  ui.setState(taskState());
+  ui.click('refresh-button');
+  await tick();
+  assert.equal(ui.$('attention-note').hidden, false);
+});
+
+test('workspace links open computer display without sending focus commands or changing the reply target', async (t) => {
+  const ui = page(t, { initialState: taskState(), url: 'http://localhost/?view=focus&workspace=workspace-b' });
+  await tick();
+  assert.equal(ui.$('focus-view').open, true);
+  assert.equal(ui.requests.some(({ path }) => path.includes('/focus/')), false);
+  const button = ui.$('workspace-list').querySelector('[data-focus-workspace="workspace-b"]');
+  assert.match(button.closest('.focus-item').textContent, /2 个任务/);
+  button.click();
+  await tick();
+  const request = ui.requests.find(({ path }) => path === '/api/focus/workspace');
+  assert.deepEqual(JSON.parse(request.options.body), { workspace_id: 'workspace-b' });
+  assert.equal(ui.selectedPane(), 'pane-b');
+  ui.$('focus-view').close();
+  await tick();
+  assert.equal(ui.window.location.search, '');
+});
+
+test('new tasks and interrupts confirm the full target and leave the reply draft alone', async (t) => {
+  const snapshot = taskState();
+  const ui = page(t, { initialState: snapshot });
+  await tick();
+  ui.selectPane('pane-a');
+  const confirmations = [];
+  let accept = false;
+  ui.window.confirm = (message) => { confirmations.push(message); return accept; };
+  const posts = () => ui.requests.filter(({ path }) => path.startsWith('/api/control/'));
+  ui.type('input-text', '稍后再回');
+  ui.click('input-tools-toggle');
+  const interrupt = ui.$('terminal-keys').querySelector('[data-input-key="ctrl+c"]');
+  interrupt.click();
+  assertTargetIdentity(confirmations[0], 'pane-a', snapshot);
+  assert.equal(posts().length, 0);
+  accept = true;
+  interrupt.click();
+  await tick();
+  assert.deepEqual(JSON.parse(posts()[0].options.body), { pane_id: 'pane-a', text: '', keys: ['ctrl+c'] });
+  ui.click('new-task-toggle');
+  assert.equal(ui.$('terminal-keys').hidden, true);
+  assert.equal(ui.window.document.activeElement, ui.$('prompt-text'));
+  ui.type('prompt-text', '执行测试');
+  accept = false;
+  ui.click('prompt-button');
+  assertTargetIdentity(confirmations.at(-1), 'pane-a', snapshot);
+  assert.match(confirmations.at(-1), /执行测试/);
+  assert.equal(ui.$('prompt-text').value, '执行测试');
+  assert.equal(ui.$('new-task').open, true);
+  assert.equal(posts().length, 1);
+  accept = true;
+  ui.click('prompt-button');
+  await tick();
+  assert.equal(posts().length, 2);
+  assert.equal(posts().at(-1).path, '/api/control/prompt');
+  assert.deepEqual(JSON.parse(posts().at(-1).options.body), { pane_id: 'pane-a', text: '执行测试' });
+  assert.equal(ui.$('new-task').open, false);
+  assert.equal(ui.$('prompt-text').value, '');
+  assert.equal(ui.$('input-text').value, '稍后再回');
+});
+
+test('a delayed prompt failure remains visible after closing and a delayed success leaves a reopened editor open', async (t) => {
+  const ui = page(t);
+  await tick();
+  ui.click('new-task-toggle');
+  ui.type('prompt-text', '稍后返回');
+  const failed = ui.hold('/api/control/prompt');
+  ui.click('prompt-button');
+  ui.$('new-task').close();
+  failed.respond({}, 503);
+  await tick();
+  assert.equal(ui.$('toast').hidden, false);
+  assert.match(ui.$('toast').textContent, /Pane A.*发送失败/);
+  ui.click('new-task-toggle');
+  assert.equal(ui.$('prompt-text').value, '稍后返回');
+  const success = ui.hold('/api/control/prompt');
+  ui.click('prompt-button');
+  ui.$('new-task').close();
+  ui.click('new-task-toggle');
+  success.respond({ ok: true });
+  await tick();
+  assert.equal(ui.$('new-task').open, true);
+  assert.equal(ui.$('prompt-text').value, '');
+});
+
+test('an offline snapshot only allows drafting, even when an editor or keypad was open', async (t) => {
+  const ui = page(t);
+  await tick();
+  ui.type('input-text', '保存我的选择');
+  ui.click('input-tools-toggle');
+  ui.connectivity(false);
+  assert.equal(ui.$('input-text').disabled, false);
+  for (const key of ui.$('terminal-keys').querySelectorAll('button')) assert.equal(key.disabled, true);
+  assert.equal(ui.$('reply-button').disabled, true);
+  ui.submit('input-form');
+  ui.click('new-task-toggle');
+  ui.type('prompt-text', '暂存任务');
+  assert.match(ui.$('prompt-status').textContent, /离线/);
+  assert.equal(ui.$('prompt-button').disabled, true);
+  ui.submit('prompt-form');
+  ui.$('new-task').close();
+  ui.click('output-tools-toggle');
+  ui.click('focus-toggle');
+  for (const button of ui.$('focus-view').querySelectorAll('[data-focus-pane], [data-focus-workspace]')) assert.equal(button.disabled, true);
+  assert.equal(ui.requests.some(({ options }) => options.method === 'POST'), false);
+  ui.connectivity(true);
+  await tick();
+  assert.equal(ui.$('input-text').value, '保存我的选择');
+  assert.equal(ui.$('prompt-text').value, '暂存任务');
+  assert.equal(ui.$('prompt-status').textContent, '');
+  assert.equal(ui.$('reply-button').disabled, false);
+  assert.equal(ui.requests.some(({ options }) => options.method === 'POST'), false);
+});
+
+test('long pastes respect each UTF-8 byte limit without splitting an emoji', async (t) => {
+  const ui = page(t);
+  await tick();
+  for (const [field, limit] of [['input', 8192], ['prompt', 32768]]) {
+    const id = `${field}-text`;
+    const prefix = '测'.repeat(Math.floor((limit - 2) / 3));
+    ui.type(id, `${prefix}😀${'续'.repeat(20000)}`);
+    const actual = ui.$(id).value;
+    assert.equal(actual, Buffer.byteLength(prefix) + 4 <= limit ? `${prefix}😀` : prefix);
+    assert.ok(Buffer.byteLength(actual) <= limit);
+    assert.equal(ui.$(`${field}-count`).hidden, false);
+    assert.match(ui.$(`${field}-error`).textContent, /已截断/);
+    ui.selectPane('pane-b');
+    assert.equal(ui.$(`${field}-error`).textContent, '');
+    ui.selectPane('pane-a');
+    assert.match(ui.$(`${field}-error`).textContent, /已截断/);
+    ui.type(id, '😀'.repeat(limit / 4 + 1));
+    assert.equal(Buffer.byteLength(ui.$(id).value), limit);
+    assert.ok(ui.$(id).value.endsWith('😀'));
+    ui.type(id, '短消息');
+    assert.equal(ui.$(`${field}-error`).textContent, '');
+  }
 });
