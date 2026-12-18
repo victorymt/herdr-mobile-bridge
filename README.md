@@ -1,265 +1,59 @@
 # Herdr Mobile Bridge
 
-[English](README.md) · [简体中文](README.zh-CN.md)
+[简体中文](README.zh-CN.md) · [Project guide](docs/README.md) · [Project status](docs/implementation-progress.md) · [Phone checklist](docs/lan-acceptance-checklist.md) (Chinese)
 
-`Herdr Mobile Bridge` is a Linux-only Herdr plugin. Sign in on your phone to
-read Codex conversations or terminal output, reply to an agent, send a new
-task, or change which workspace or pane the computer displays. The plugin
-listens for agent status changes and sends Web Push notifications without
-conversation content or terminal output.
+Use your phone to read Codex conversations, check Herdr terminal output, reply to an agent, or change the pane shown on your computer. You can follow a different task on each screen. Enable HTTPS on your LAN for Web Push notifications.
 
-The plugin is ordinary executable code. It runs as your user, but its bridge
-client exposes only the explicitly allowlisted Herdr methods described below;
-it does not provide a generic socket-method proxy. Read the source before
-linking or installing it.
+**Already installed?** [Pair a phone](#mobile-login-and-pairing), [use the controls](#mobile-controls), [enable Codex messages](#enable-native-codex-messages-optional), or [troubleshoot a connection](#lifecycle-and-troubleshooting).
 
 ## Requirements
 
-- Linux
-- Herdr 0.7.0 or newer
-- Node.js 22.13 or newer for dependency installation with pnpm 11.25.0;
-  Node.js 24 is the development default. The installed application supports
-  Node.js 20 or newer.
-- Corepack, which selects the pnpm version pinned in `package.json`
-- A trusted LAN connection from the phone; use the included LAN proxy or a
-  manually started `socat` forward. An HTTPS reverse proxy may be bound to a
-  LAN/VPN interface when browser Web Push is required, but no public endpoint
-  is needed.
-
-The service binds to `127.0.0.1:8787` by default. Keep it on loopback and let
-the reverse proxy provide HTTPS; Web Push is disabled by browsers on an
-ordinary LAN HTTP origin. `127.0.0.1` is the computer's loopback address, so
-opening it on a phone points at the phone itself rather than this service.
+- A Linux computer running a Herdr session with Herdr 0.7.0 or newer.
+- Corepack and Node.js 22.13 or newer to install dependencies with the pinned pnpm 11.25.0. Development uses Node.js 24. The installed application runs on Node.js 20 or newer.
+- A trusted network shared by the phone and computer. Plain HTTP exposes pairing codes, cookies, and task content to anyone who can read the traffic. Restrict access to trusted devices and keep the ports off the public internet.
 
 ## Install and link
 
-From this directory:
+The plugin runs as your user. Review the source, then run these commands from the repository root. Use a private terminal because the configuration wizard prints your long-lived owner token.
 
 ```bash
 corepack enable
 pnpm install --frozen-lockfile
-herdr plugin link /data/project/herdr-mobile-bridge
+herdr plugin link "$PWD"
 herdr plugin config-dir herdr.mobile-bridge
 herdr plugin list --plugin herdr.mobile-bridge
-```
-
-When Herdr starts, the plugin's startup hook idempotently starts the local
-gateway. The hook exits quickly; the gateway is a separate process managed by
-`src/launcher.js`.
-
-## Quick configuration (recommended)
-
-If you do not want to edit `bridge.json` by hand, run the interactive wizard:
-
-```bash
 pnpm run configure
 ```
 
-The Chinese-language wizard asks for the access mode, ports, LAN interface, and
-optional security settings. It detects local interfaces, writes the result
-atomically, and keeps the previous `bridge.json` as `bridge.json.bak` when one
-already exists, so it is safe to run again. The token, bridge secret, and VAPID
-private key are still generated and stored separately rather than written into
-the configuration file. When run from a normal shell, it automatically targets
-the registered Herdr plugin directory; pass `--config-dir` and `--state-dir` if
-you intentionally want a standalone instance. At the end it prints the
-computer/LAN URL and token, shows the exact directories used, waits for the
-Bridge to become ready, and reports the startup error instead of claiming
-success when a port or proxy is unavailable.
-After configuration succeeds, `node src/launcher.js pair`, `status`, `token`,
-`stop`, and `ensure` also resolve the same Herdr plugin directories from a
-regular shell without repeating the path flags.
+### Quick configuration (recommended)
 
-## First setup
-
-The first setup creates a high-entropy browser token, a private event-bridge
-secret, and VAPID keys in Herdr's plugin config directory. Print the setup
-details explicitly (the token is never written to plugin logs):
+1. Choose **手机 LAN HTTP** (phone over LAN HTTP) in the Chinese wizard. Select the computer's IP on the phone's network. With the default ports, the phone URL looks like `http://192.168.1.20:18787`. Replace `192.168.1.20` throughout this guide with your computer's address.
+2. Answer yes to **现在启动或应用这份配置吗？** to start or apply the configuration. If Bridge is running, the wizard asks separately before restarting it. Save drafts first. Restarting invalidates all phone sessions and pairing codes.
+3. Check the addresses and directories printed by the wizard, then check the running instance.
 
 ```bash
-PLUGIN_CONFIG_DIR="$(herdr plugin config-dir herdr.mobile-bridge)"
-PLUGIN_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/herdr/plugins/herdr.mobile-bridge"
-node src/launcher.js setup --config-dir "$PLUGIN_CONFIG_DIR" --state-dir "$PLUGIN_STATE_DIR"
-node src/launcher.js token --config-dir "$PLUGIN_CONFIG_DIR" --state-dir "$PLUGIN_STATE_DIR"
-node src/launcher.js ensure --config-dir "$PLUGIN_CONFIG_DIR" --state-dir "$PLUGIN_STATE_DIR"
-node src/launcher.js status --config-dir "$PLUGIN_CONFIG_DIR" --state-dir "$PLUGIN_STATE_DIR"
+node src/launcher.js status
 ```
 
-`setup` only creates or confirms the configuration and credentials; `ensure`
-starts the Bridge. On the computer, open the `url` printed by `status`, which
-defaults to `http://127.0.0.1:8787`. The service is ready only when `status`
-reports `running:true`. `ensure` waits for the loopback listener and, when
-enabled, the LAN proxy to become ready before publishing `runtime.json` and
-returning `started:true`. A startup failure makes the command fail and records
-the reason in `startup-error.log` in the state directory. A `runtime_stale:true`
-result means the marker belongs to an exited process and can be ignored after
-resolving the reported error.
+Look for `running`, `socket_present`, and `lan_proxy_running` set to `true` and `restart_required` set to `false`.
+Open the wizard's LAN URL on the phone. The default `status.url` is `http://127.0.0.1:8787` on the computer. On a phone that address points back to the phone itself.
 
-Open `http://127.0.0.1:8787` in the computer's browser and enter the printed
-token. This loopback address works only on the computer running Bridge; a
-phone's `127.0.0.1` points back to the phone itself. After login, the browser
-can request notification permission and register a Web Push subscription under
-**⋯ → 任务提醒** (Task notifications).
-
-If `status` reports `lan_proxy_host:null`, the optional LAN proxy is not
-running. Do not open `http://computer-lan-address:18787` until the proxy has
-been enabled with `--lan-host`/`--lan-port` or persisted in `bridge.json`.
-
-For optional HTTPS inside the LAN, configure a local reverse proxy (such as
-Caddy) to forward an HTTPS LAN address to `http://127.0.0.1:8787`. Keep its
-listener restricted to the LAN/VPN interface and do not publish it to the
-internet. Set the proxy origin explicitly when it rewrites the `Host` header:
-
-You can start from [`docs/Caddyfile.lan.example`](docs/Caddyfile.lan.example), replace
-the LAN address, and install Caddy's local CA on the phone. The example binds
-only to the selected LAN address and leaves Basic Auth optional; certificate
-installation, phone trust, and host-firewall rules still need to be completed
-for your environment.
-
-```json
-{
-  "allowedOrigin": "https://192.168.1.20",
-  "cookieSecure": true
-}
-```
-
-Save that as `bridge.json` in the directory printed by
-`node src/launcher.js setup`, then restart the gateway. Multiple trusted proxy
-origins can be supplied as a comma-separated value. Keep the gateway bound to
-loopback; never publish the gateway directly to the public internet.
-
-For a temporary, trusted-LAN control connection, `socat` can forward a
-specific host LAN address to the loopback gateway:
-
-```bash
-socat TCP-LISTEN:18787,bind=192.168.1.20,reuseaddr,fork TCP:127.0.0.1:8787
-```
-
-Replace `192.168.1.20` with the computer's LAN address and open
-`http://192.168.1.20:18787` on the phone. This is a raw HTTP forward: use it
-only on a trusted network, restrict the host firewall, stop it when finished,
-and use an HTTPS proxy instead when notifications are required.
-HTTP is plaintext, so a device that can observe the LAN may read the bridge
-token, session cookies, and (if configured elsewhere) Basic Auth credentials.
-`lanProxyAllowedCidrs` applies only to the built-in Node proxy; `socat` does
-not enforce that ACL, so repeat the source restriction in the host firewall or
-in a trusted reverse proxy.
-For this HTTP-only path, leave `cookieSecure` unset or set it to `false`. If it
-is enabled globally, the bridge only adds `Secure` when the current request is
-actually HTTPS, so an HTTP login does not succeed and then immediately lose its
-session. If `allowedOrigin` is configured explicitly, include the exact LAN
-origin (for example `http://192.168.1.20`) or remove the override for same-host
-access.
-
-The launcher can manage the built-in LAN proxy without a separate `socat`
-process. It forwards a LAN listener to the loopback gateway, and the gateway
-performs the proxy health check and lifecycle cleanup:
-
-```bash
-node src/launcher.js ensure --lan-host 192.168.1.20 --lan-port 18787
-node src/launcher.js status --lan-host 192.168.1.20 --lan-port 18787
-node src/launcher.js stop
-```
-
-Use `http://192.168.1.20:18787` on the phone. The proxy is opt-in, should be
-bound to a trusted LAN interface, and does not provide HTTPS; use a local HTTPS
-reverse proxy when Web Push is required.
-
-The `--lan-host` and `--lan-port` values apply only to that invocation; the
-launcher does not write them to `bridge.json`. To keep the LAN proxy enabled
-when Herdr restarts, persist them in the `bridge.json` located in the directory
-reported by `node src/launcher.js setup` (or set `HERDR_LAN_PROXY_HOST` and
-`HERDR_LAN_PROXY_PORT`):
-
-```json
-{
-  "lanProxyHost": "192.168.1.20",
-  "lanProxyPort": 18787
-}
-```
-
-If you use one-shot CLI values, pass the same listener and security options to
-`status`. Its `url` field always describes the loopback Bridge
-(`http://127.0.0.1:8787`); the phone URL is the separate LAN proxy address.
-`ensure` starts a detached process and waits for the loopback listener and,
-when enabled, the LAN proxy to become ready before publishing `runtime.json`.
-A startup failure exits unsuccessfully; inspect the plugin log and check for a
-port conflict. A `pending:true`
-result means another launcher invocation currently holds the startup lock;
-wait briefly and poll `status` instead of starting another copy.
-
-### LAN ACL, rate limits, and request-body timeouts
-
-The built-in Node LAN proxy can restrict source networks at the TCP layer
-using the real socket address. Set a non-empty array in `bridge.json`; omit the
-field to retain the compatible “binding address and host firewall only” mode:
-
-```json
-{
-  "lanProxyHost": "192.168.1.20",
-  "lanProxyPort": 18787,
-  "lanProxyAllowedCidrs": ["192.168.1.0/24", "fd00:1234::/64"],
-  "rateLimitPerMinute": 120,
-  "rateLimitBurst": 30,
-  "rateLimitMaxEntries": 4096,
-  "requestBodyTimeoutMs": 10000
-}
-```
-
-CIDRs can also be supplied through `HERDR_LAN_PROXY_ALLOWED_CIDRS` (comma
-separated), its `BRIDGE_LAN_PROXY_ALLOWED_CIDRS` alias, or repeated
-`--lan-allow-cidr` flags. The four security settings use
-`HERDR_BRIDGE_RATE_LIMIT_PER_MINUTE`, `HERDR_BRIDGE_RATE_LIMIT_BURST`,
-`HERDR_BRIDGE_RATE_LIMIT_MAX_ENTRIES`, and
-`HERDR_BRIDGE_REQUEST_BODY_TIMEOUT_MS` (with matching `BRIDGE_*` aliases).
-The request-body timeout is capped at 60 seconds, and
-`rateLimitMaxEntries` must be at least 2 because the API maintains both source
-and credential buckets. Explicitly empty or invalid ACL values and these four
-security integers reject startup.
-
-Login attempts are fixed at five per source per minute. Protected APIs use
-token buckets for the client IP and authenticated session; an exhausted bucket
-returns `429`, `error.code=rate_limited`, and `Retry-After`. Slow or oversized
-JSON bodies return `408 request_body_timeout` or `413 body_too_large`, then the
-connection is closed.
-
-The built-in proxy is a transparent L4 forwarder: it does not trust
-`X-Forwarded-For`, so Bridge normally sees loopback as the source on this path.
-The proxy therefore enforces connection-level limits using the phone's real
-socket address, while Bridge enforces HTTP request-level IP/session buckets.
-For L7 client-IP semantics, use a trusted external proxy such as Caddy and
-have that proxy sanitize headers and enforce its own ACL/rate limits. After
-changing these startup settings, the launcher will not reuse the old process;
-run `node src/launcher.js stop` and then `ensure`.
-
-Open the HTTPS proxy URL or LAN URL on the phone. On the first visit, enter
-the one-time code printed by `node src/launcher.js pair`. The browser keeps
-an authenticated session. On HTTPS, tap **⋯ → 任务提醒 → 开启提醒** to request
-notification permission.
+Run `pnpm run configure` again to change settings. The wizard saves `bridge.json` first and backs up any previous file as `bridge.json.bak`. If you only saved the file, follow the [startup instructions](#lifecycle-and-troubleshooting).
+Choose **仅电脑本机** for local use. For push notifications, choose **HTTPS 反向代理** or **LAN + HTTPS**, then [configure a separate HTTPS proxy](#lan-and-https).
 
 ## Mobile login and pairing
 
-The mobile login screen defaults to a one-time pairing code. From the project directory on the
-computer, run:
+Run this command in the project directory on the computer. If you started Bridge with temporary flags, [repeat the same flags](#lan-and-https) for both `status` and `pair`.
 
 ```bash
 node src/launcher.js pair
 ```
 
-The command requires a running Bridge and uses the local owner token to create an eight-digit code.
-The code is printed only to the terminal, expires after five minutes, and can be used once. It is
-not written to configuration, logs, URLs, or QR codes. The mobile browser exchanges it for a
-short-lived task session. A token-login fallback remains available in the login method selector.
+Select **配对码登录**, enter the eight digits printed in the terminal, then tap **连接 Herdr**. The QR code contains only the entry URL.
+A code expires in five minutes, after use, after five wrong attempts, or when you generate another code. You can generate up to five codes per minute. Sessions last seven days by default. Pair again after a Bridge restart.
 
-Token login creates an owner-capable session, while pairing-code login creates an ordinary task
-session. Only owners can open **⋯ → 高级诊断** (Advanced diagnostics) to see
-bridge/Herdr versions, protocol details, listener and socket paths, internal
-workspace/pane IDs, persisted state, and push queue status. Ordinary task UI does not display
-those identifiers, and `/api/diagnostics` returns `403` for pairing sessions.
-
-Public `/api/discovery` exposes only the LAN URLs, proxy readiness, and HTTPS state needed by the
-login screen. Full network topology and manual `socat` guidance are available only in owner
-diagnostics.
+Pairing gives you task controls. For versions, listeners, directories, internal pane IDs, and queue details, select **使用访问令牌** on a trusted device, sign in with the long-lived token printed by `node src/launcher.js token`, and open **⋯ → 高级诊断**.
+Paired sessions receive `403` from `/api/diagnostics`. Public `/api/discovery` provides only LAN URLs, proxy readiness, and HTTPS status for the login screen.
 
 ## Mobile controls
 
@@ -277,9 +71,9 @@ then the first task in the list.
   Blank replies are disabled.
 - **Send terminal keys** from **＋** beside the reply box. Enter, arrows,
   Esc, Tab, Backspace, and `Ctrl+C` leave the draft untouched. The browser
-  asks for confirmation before sending `Ctrl+C`. In the native message view,
-  opening the keypad loads the terminal before enabling keys. Close it to
-  return to automatic display. Tap **仅输入文字** to send the draft without
+  asks for confirmation before sending `Ctrl+C`. Opening the keypad from the message view switches to the terminal.
+  In Codex panes, keys and text-only input require a successful, nonempty read of the current terminal.
+  Closing the keypad while paused keeps updates paused. Tap **仅输入文字** to send the draft without
   pressing Enter.
 - **Send a new task** to the current agent using the pencil button at the top
   right. Review the target and confirm. If the agent is waiting for input,
@@ -307,8 +101,8 @@ Choose a reading mode under **⋯ → 显示内容** (Display).
   be truncated. Images and audio appear as `[图片]` and `[音频]` placeholders.
   The terminal appears automatically for approvals, interactive prompts,
   or when the conversation cannot be verified.
-- **原始终端** (Raw terminal) always shows up to the last 80 lines of the
-  selected Herdr pane. Use it to check commands, logs, and output from
+- **原始终端** (Raw terminal) always shows up to the last 80 lines from the
+  selected Herdr pane with soft wraps joined. Use it to check commands, logs, and output from
   other agents. Copying returns plain text.
 
 Codex replies support Markdown headings, lists, task checkboxes, quotes,
@@ -327,181 +121,161 @@ mid-block, **代码已截断** replaces that block's copy button. Earlier comple
 blocks remain copyable. The copy button below the conversation keeps the
 role labels, original Markdown and any truncation notice.
 
-The page refreshes about every 3 seconds, or every 10 seconds for idle and
-completed tasks. Below the output you can see the last successful read time
-and refresh manually. Automatic reads stop while offline or in the background.
-Scroll up or use **⋯ → 暂停更新** to pause updates. **清除预览** clears the
-preview on the phone and pauses updates. Tap **回到最新** to jump to the
-latest output or **⋯ → 恢复更新** to resume.
+Foreground reads normally run every 3 seconds, every 10 seconds for idle or completed tasks, and every 15 seconds after an error. They pause offline or in the background.
+Scroll up or use **⋯ → 暂停更新** or **清除预览** to pause. Clearing the preview affects only the phone.
+Below the output, check the last read time or refresh once manually. Tap **回到最新** or **⋯ → 恢复更新** to resume automatic updates.
 
 ### Enable native Codex messages (optional)
 
-Bridge and the Codex CLI must share the same local `$CODEX_HOME` (default
-`~/.codex`). Bridge reads only sessions already loaded by the local Codex
-daemon through `$CODEX_HOME/app-server-control/app-server-control.sock`.
-It never starts or resumes a session. Replies, keys, and new tasks still go
-through Herdr.
+Bridge and the Codex CLI must share the same local `$CODEX_HOME` (default `~/.codex`). Bridge reads already loaded conversations through `$CODEX_HOME/app-server-control/app-server-control.sock`. It never starts or resumes sessions. All input still goes through Herdr.
 
-Set the terminal title in `$CODEX_HOME/config.toml`. If `[tui]` already
-exists, update just `terminal_title` in that section.
+Find `[tui]` in `$CODEX_HOME/config.toml`. Preserve the existing `terminal_title` items and put `thread-id` last. Add this example if the section is missing. If you have `terminal_title = []`, replace the empty list with the full list below.
 
 ```toml
 [tui]
 terminal_title = ["activity", "thread-title", "project-name", "thread-id"]
 ```
 
-The setting changes local Codex window titles when you start or resume a
-session. Keep `thread-id` last. Its value at the end of the title must
-uniquely identify a loaded thread, and the pane's foreground working
-directory must exactly match the thread's directory. The phone hides the
-thread ID in task titles.
-
-If native messages already work and only the web interface changed, save
-any drafts and reload the page. Tap **重新加载新版** if prompted. Your
-existing pairing stays valid.
-
-When upgrading from a version without native messages, save any drafts on
-the phone. From the project directory, update dependencies, restart Bridge
-with your usual startup options, and sign in again using the new pairing code.
-
-```bash
-pnpm install --frozen-lockfile
-node src/launcher.js stop
-node src/launcher.js ensure
-node src/launcher.js pair
-```
+The setting affects other local Codex window titles when you start or resume a session. The phone hides the ID in task titles.
+Native messages require a unique match between the trailing ID and a loaded thread, an exact match between the pane's foreground working directory and the thread directory, and a supported source and status.
+The last 8 turns are limited to 32 messages, 16,384 UTF-16 code units per message, and 65,536 in total.
 
 ### Handle notifications directly
 
-Opening a **Needs attention** or **Task complete** notification takes you to
-the named task, overriding the last viewed task and leaving the computer's
-focus unchanged. If sign-in is required, the page opens that same task after
-login. Older links with only a `pane` parameter still work. If the target is
-missing or closed, sending stays disabled until you choose an available task.
+Opening a **Needs attention** or **Task complete** notification selects the corresponding pane and leaves the computer's focus unchanged. Sign in if prompted to continue. Older links with only a `pane` parameter still work.
+If the target is missing or closed, select an available task to enable sending. Check the current conversation before replying. A pane may now contain a different Codex thread.
 
-Notifications carry only the agent, status, and location needed to find the
-task. The page fetches content after authentication. Conversations and
-terminal output stay out of push payloads, notification URLs, and bridge
-state files.
+Notifications include only the agent, status, and location needed to find the task. The page reads content after login. Push payloads, notification URLs, and Bridge state files exclude conversations and terminal output.
+The browser can show cached task metadata offline. It excludes messages, drafts, and `conversation_key`. The service worker skips API requests.
 
 ### Push delivery
 
-Accepted status events are written to a bounded local delivery queue before the Bridge responds.
-Network errors, timeouts, `429`, and `5xx` responses retry with backoff during a five-minute window,
-including after a Bridge restart. Expired subscriptions (`404`/`410`) are removed automatically.
-Open **⋯ → 任务提醒** to see pending and recent delivery status for this device.
-
-### Output and control APIs
-
-`GET /api/panes/{pane_id}/output` defaults to plain terminal text. The phone
-requests `source=recent_unwrapped&format=ansi&strip_ansi=0` to preserve common
-terminal colors, bold text, and underlines. Complex cursor movement and
-alternate-screen controls are reduced to readable text.
-
-Native messages use the same endpoint. If `GET /api/state` provides a
-nonempty string `conversation_key` for the pane, add `view=auto` to the output request and
-pass that value in the `X-Conversation-Key` header. Read `conversation.messages`
-when available. Otherwise the response contains terminal output.
-
-```text
-POST /api/control/prompt  { "pane_id": "<public pane id>", "text": "..." }
-POST /api/control/input   { "pane_id": "<public pane id>", "text": "...", "keys": ["enter"] }
-```
-
-The phone echoes the pane's `conversation_key` in both POST bodies. A `null`
-value means Codex was running but its conversation could not be identified.
-Bridge rejects that request if the conversation has since become identifiable.
-Older clients that omit the field still send by pane. Reads and writes with
-a stale key return `409 conversation_changed`. Verify the target before
-retrying. Two unidentified conversations in the same pane cannot be
-distinguished. Herdr verification and sending are separate operations.
-
-Both endpoints return `202` after Herdr accepts the request. `agent.prompt`
-accepts up to 32 KiB of task text. `pane.send_input` accepts up to 8 KiB of
-terminal text and eight allowlisted keys per request. Every mutation requires
-an authenticated session and CSRF token. The bridge exposes no generic socket
-proxy or operations for closing a pane or workspace.
+On a supported [HTTPS origin](#lan-and-https), open **⋯ → 任务提醒 → 开启提醒** and grant notification permission. The panel reports whether this device is registered and whether delivery is in progress or retrying.
+Bridge queues deliveries locally in a bounded queue. Network errors, timeouts, `408`, `429`, and `5xx` trigger retries with backoff for up to five minutes, even across a restart. Task state changes cancel queued reminders that no longer apply. Expired subscriptions (`404` or `410`) are removed automatically. Enable notifications again on the phone to resubscribe.
 
 ## Lifecycle and troubleshooting
 
-```bash
-node src/launcher.js status
-node src/launcher.js stop
-herdr plugin log list --plugin herdr.mobile-bridge
-```
-
-`stop` is useful before disabling or unlinking the plugin. Herdr v1 plugin
-hooks do not provide a shutdown callback, so disabling a plugin does not
-retroactively terminate a detached gateway process. Starting Herdr again runs
-`ensure`, which reuses a healthy process and refreshes its socket path.
-If the listener, ACL, rate-limit, or body-timeout settings differ from the
-running process, `ensure` returns `reason=config_mismatch` and
-`restartRequired:true` without killing the old process. Run `stop` explicitly,
-then run `ensure` with the new settings.
-
-If the conversation page reports that Herdr is unavailable, check that the
-session is running and the socket path shown by `status` still exists. If the
-gateway removes an expired push subscription, register again under
-**⋯ → 任务提醒**. When an installed PWA shows an update banner, save any draft
-text before tapping **重新加载新版** to load the new interface.
-
-Useful local checks are:
+The Herdr startup hook runs `ensure` and exits. Bridge runs in a detached process. Adjust the loopback port in these checks if you changed it.
 
 ```bash
 node src/launcher.js status
 curl -fsS http://127.0.0.1:8787/healthz
+herdr plugin log list --plugin herdr.mobile-bridge
 ```
 
-`status` should report `running: true` and `socket_present: true`. A raw
-`socat` or TCP tunnel can expose the page to a trusted LAN, but it does not
-provide HTTPS; browsers will therefore disable Web Push on that origin. Use
-an HTTPS reverse proxy bound only to the LAN/VPN interface when notifications
-are needed; never forward the bridge port to the public internet.
+| Symptom | Next step |
+| --- | --- |
+| `pair` reports Bridge is down | Verify `config_dir` and `state_dir`. `running` checks process identity only. `runtime_stale` means the recorded identity no longer matches. If the instance is down, run `node src/launcher.js ensure` and check status again. |
+| The page loads only on the computer | `/healthz` checks HTTP only. For the built-in proxy, check `lan_proxy_host`, `lan_proxy_port`, and `lan_proxy_running`. Check the firewall, Wi-Fi isolation, and VPN access to the LAN. |
+| The page cannot load tasks after login | `socket_present` checks only that the socket file exists. Check the Herdr session and socket path. If login itself fails, check the browser origin, scheme, and port. |
+| `ensure` returns `pending:true` | Another launcher holds the lock. Poll `status` later. Bridge writes `runtime.json` after binding the loopback listener and updates it when the LAN proxy is ready. With the proxy enabled, `ensure` waits for both. |
+| Startup fails | Check `startup-error.log` in the state directory and the plugin log for port conflicts. Successful startup clears the error log. |
+| `restart_required:true` | Check `restart_reason`, directories, listener, socket path, and security options. On a configuration mismatch, `ensure` reports `reason=config_mismatch` and `restartRequired:true` and leaves the old process running. |
 
-## Development
+### Updates and restarts
+
+**Web interface only** — Save drafts elsewhere, then reload or tap **重新加载新版**. Your existing sign-in stays valid.
+
+**Backend upgrade or new startup settings** — Run `pnpm install --frozen-lockfile` if dependencies changed. Confirm the instance and save drafts on every phone. These steps invalidate all sessions and pairing codes.
 
 ```bash
-pnpm install --frozen-lockfile
-pnpm run check
-pnpm test
+node src/launcher.js stop
+node src/launcher.js status
 ```
 
-`pnpm-lock.yaml` is the dependency lockfile. Use Node.js 22.13 or newer for
-pnpm commands. CI installs the frozen lockfile on Node.js 24, then checks
-syntax and runs the full test suite on Node.js 20, 22, and 24. To run those
-checks with an already installed dependency tree on Node.js 20, use
-`node scripts/check.js` and `node --test` directly.
+`stop` only sends `SIGTERM`. Repeat `node src/launcher.js status` until `running` is `false`.
+If you are disabling or unlinking the plugin, finish here. Herdr v1 plugin hooks have no shutdown callback, so disabling the plugin leaves an existing Bridge running.
+To restart, use the appropriate instance flags with these commands.
 
-The syntax check automatically discovers `.js`, `.mjs`, and `.cjs` files
-under `src`, `public`, and `scripts`, including nested directories. Tests use
-Node's built-in test runner, jsdom for page interactions, and local test
-HTTP/Unix socket servers; no running Herdr server, browser download, or real
-push provider is required. The manifest can be validated
-with `herdr plugin link <path> --disabled` in a disposable Herdr environment.
+```bash
+node src/launcher.js ensure
+node src/launcher.js status
+```
 
-`public/marked.js` bundles the `marked@18.4.2` npm release for offline use.
-The SHA-256 of `marked-18.4.2.tgz` is
-`87595069257039c0e0930d33d33db2a85dc94fe90035d3ee177832425b99d9df`.
-The UI uses its lexer and constructs DOM nodes itself. To update it, verify
-the npm tarball, record its digest, copy `lib/marked.esm.js` without the
-trailing source map directive, then append the package's complete `LICENSE`
-as a block comment. Check the table rules used by `ReplyTokenizer` before
-upgrading. Bump the asset versions and service worker cache together and run
-the tests above, including the Chinese typography and sparse table cases.
+Check the status, then [pair again](#mobile-login-and-pairing).
+
+## LAN and HTTPS
+
+Use the wizard to persist settings in `bridge.json`. Keep Bridge on `127.0.0.1:8787` and choose a phone entry point.
+
+| Entry point | Example phone URL | When to use it |
+| --- | --- | --- |
+| Built-in LAN proxy | `http://192.168.1.20:18787` | Reading and replying on a trusted LAN with optional network restrictions |
+| HTTPS reverse proxy | `https://192.168.1.20` | Encrypted access and Web Push with a certificate trusted by the phone |
+| Temporary socat forward | `http://192.168.1.20:18787` | Brief access to an existing loopback service on a port free of other listeners |
+
+**Built-in proxy** — Set `lanProxyHost` and `lanProxyPort` or use `HERDR_LAN_PROXY_HOST` and `HERDR_LAN_PROXY_PORT`.
+Temporary flags apply only to one invocation. Repeat the same listener and security flags when starting, checking status, and pairing.
+This example assumes the instance is stopped. Confirm proxy readiness in `status` before running the last line.
+
+```bash
+node src/launcher.js ensure --lan-host 192.168.1.20 --lan-port 18787
+node src/launcher.js status --lan-host 192.168.1.20 --lan-port 18787
+node src/launcher.js pair --lan-host 192.168.1.20 --lan-port 18787
+```
+
+**HTTPS reverse proxy** — Adapt the [Caddy example](docs/Caddyfile.lan.example), bind only to a trusted LAN or VPN interface, and trust Caddy's local CA on the phone. The example includes optional Basic Auth. Merge these fields into `bridge.json`.
+
+```json
+{
+  "allowedOrigin": "https://192.168.1.20",
+  "cookieSecure": true
+}
+```
+
+Match `allowedOrigin` to the browser's scheme, hostname, and non-default port. When you set a list, browser origins must match it exactly. For **LAN + HTTPS**, include both origins separated by a comma, for example `http://192.168.1.20:18787,https://192.168.1.20`. Add `http://127.0.0.1:8787` as well if you sign in over loopback on the computer.
+For plain HTTP alone, omit `cookieSecure` or set it to `false`. With both protocols, enabling it adds `Secure` only to cookies on actual HTTPS requests.
+
+**Temporary forwarding** — Follow the [socat guide](docs/socat-phone-connection.html) (Chinese). This command runs in the foreground. Press `Ctrl+C` to stop forwarding when finished.
+
+```bash
+socat TCP-LISTEN:18787,bind=192.168.1.20,reuseaddr,fork TCP:127.0.0.1:8787
+```
+
+`socat` bypasses the built-in proxy's `lanProxyAllowedCidrs` rules. Restrict sources at the host firewall. Plain HTTP can also expose the owner token and any Basic Auth credentials.
+
+### LAN ACL, rate limits, and request-body timeouts
+
+This `bridge.json` example restricts source networks for the built-in proxy. Adjust `lanProxyAllowedCidrs` for your network. The array must be nonempty. Omit it to rely on the binding address and host firewall alone.
+
+```json
+{
+  "lanProxyHost": "192.168.1.20",
+  "lanProxyPort": 18787,
+  "lanProxyAllowedCidrs": ["192.168.1.0/24", "fd00:1234::/64"],
+  "rateLimitPerMinute": 120,
+  "rateLimitBurst": 30,
+  "rateLimitMaxEntries": 4096,
+  "requestBodyTimeoutMs": 10000
+}
+```
+
+CIDRs can also be supplied through `HERDR_LAN_PROXY_ALLOWED_CIDRS` (comma
+separated), its `BRIDGE_LAN_PROXY_ALLOWED_CIDRS` alias, or repeated
+`--lan-allow-cidr` flags. The four security settings use
+`HERDR_BRIDGE_RATE_LIMIT_PER_MINUTE`, `HERDR_BRIDGE_RATE_LIMIT_BURST`,
+`HERDR_BRIDGE_RATE_LIMIT_MAX_ENTRIES`, and
+`HERDR_BRIDGE_REQUEST_BODY_TIMEOUT_MS` (with matching `BRIDGE_*` aliases).
+The request-body timeout is capped at 60 seconds, and
+`rateLimitMaxEntries` must be at least 2 because the API maintains both source
+and credential buckets. Explicitly empty or invalid ACL values and these four
+security integers reject startup.
+
+Each source can make a burst of five login attempts. Capacity refills at five attempts per minute. Protected APIs use
+token buckets for the client IP and authenticated session. An exhausted bucket
+returns `429`, `error.code=rate_limited`, and `Retry-After`. Slow or oversized
+JSON bodies return `408 request_body_timeout` or `413 body_too_large`, then the
+connection is closed.
+
+The built-in proxy checks the TCP peer address against the network rules. Bridge normally sees loopback as the source and does not trust `X-Forwarded-For`. To apply HTTP limits per phone IP, sanitize forwarding headers and enforce access and rate limits at a trusted reverse proxy. [Restart Bridge](#updates-and-restarts) to apply changed startup settings.
 
 ## Configuration files
 
-Runtime configuration belongs under `HERDR_PLUGIN_CONFIG_DIR`; PID/lock data
-and browser subscriptions belong under `HERDR_PLUGIN_STATE_DIR`. A failed
-detached startup is recorded as `startup-error.log` in the state directory and
-removed after a successful start. These
-directories are created by the plugin/Herdr environment and kept outside the
-managed plugin checkout. Treat the
-token, bridge secret, and VAPID private key as credentials. You may provide a
-VAPID pair in `vapid.json` (the `publicKey`/`privateKey` fields), or let the
-gateway generate one on first start. If you configure a pair through
-`HERDR_BRIDGE_VAPID_PUBLIC_KEY` and
-`HERDR_BRIDGE_VAPID_PRIVATE_KEY`, provide both values together.
+The wizard and launcher resolve directories in order from explicit directory flags, environment variables, registered Herdr plugin paths, then standalone XDG paths. Even one directory override skips Herdr discovery. Pass `--config-dir` and `--state-dir` together for a custom instance and verify the paths with `status`.
+
+- The config directory holds `bridge.json` and credentials. `setup` creates or reads the credentials and prints the owner token. `token` also prints it. Neither starts Bridge.
+- The state directory holds runtime markers, locks, browser subscriptions, and queued deliveries. Keep both directories outside the checkout.
+- Protect the token, event bridge secret, and VAPID private key. Let Bridge generate the VAPID pair on first start, supply `publicKey` and `privateKey` in `vapid.json`, or set both `HERDR_BRIDGE_VAPID_PUBLIC_KEY` and `HERDR_BRIDGE_VAPID_PRIVATE_KEY`.
 
 For a non-default layout, the launcher also accepts `--host`, `--port`,
 `--socket`, `--config-dir`, `--state-dir`, and the LAN flags shown above.
@@ -519,25 +293,81 @@ The event hook normally posts to the loopback gateway discovered from
 `HERDR_BRIDGE_EVENT_ALLOWED_ORIGINS` (comma-separated for multiple origins).
 The browser `allowedOrigin` setting does not replace this hook allowlist.
 
-Push subscriptions use a strict HTTPS provider allowlist by default. Private,
-local, metadata and cleartext endpoints are rejected before persistence and
-delivery. A custom relay is an explicit opt-in and should remain LAN-scoped:
+Push subscriptions use HTTPS on port 443 with known providers by default. Private, local, metadata, and cleartext endpoints are rejected before storage and delivery.
+The following example adds a domain and all of its subdomains to the default providers. Replace it with a domain you trust.
 
 ```text
-HERDR_BRIDGE_ALLOW_PUSH_RELAY=true
-HERDR_BRIDGE_ALLOW_CUSTOM_PUSH_ENDPOINTS=true
 HERDR_BRIDGE_PUSH_ENDPOINT_ALLOWLIST=relay.example.test
 HERDR_BRIDGE_PUSH_TIMEOUT_MS=5000
 ```
 
-The timeout is bounded to 60 seconds. Do not enable the relay or custom
-endpoint flag for an untrusted network; the browser token protects the control
-API, but it is not a substitute for HTTPS or a host firewall.
+The timeout is capped at 60 seconds. `HERDR_BRIDGE_ALLOW_CUSTOM_PUSH_ENDPOINTS=true` bypasses the hostname allowlist and relaxes port restrictions. Leave it off to restrict domains.
+`HERDR_BRIDGE_ALLOW_PUSH_RELAY=true` permits a direct HTTPS POST to a trusted relay only when standard Web Push prerequisites are missing. Keep relay use on a trusted LAN and maintain firewall restrictions.
 
-Static endpoint validation deliberately does not resolve custom hostnames at
-runtime. This avoids a validation/connect-time TOCTOU gap, but it also means
-the check alone cannot prevent DNS rebinding from resolving a hostname to an
-internal network. If custom endpoints are enabled, use a trusted relay with
+Static endpoint validation skips DNS resolution for custom hostnames. DNS rebinding could still point a hostname at an internal network. If custom endpoints are enabled, use a trusted relay with
 fixed resolution and repeat private, loopback, and cloud-metadata network
 blocking at the egress firewall or proxy. Do not treat
 `allowCustomPushEndpoints` as a public SSRF boundary.
+
+## Output and control APIs
+
+Start with `GET /api/state` to obtain the pane's public ID and optional `conversation_key`.
+
+`GET /api/panes/{pane_id}/output` defaults to plain terminal text. The phone
+requests `source=recent_unwrapped&format=ansi&strip_ansi=0` to preserve common
+terminal colors, bold text, and underlines. Complex cursor movement and
+alternate-screen controls are reduced to readable text.
+
+When `conversation_key` is a nonempty string, pass it in the `X-Conversation-Key` header on output reads.
+Add `view=auto` to request native messages. Read `conversation.messages`
+when available. Otherwise the response contains terminal output.
+
+Browser controls authenticated with a cookie require the `X-CSRF-Token` header. Replace both placeholders with values from the same state response.
+
+```text
+POST /api/control/prompt
+{"pane_id":"<pane_id>","conversation_key":"<conversation_key>","text":"..."}
+
+POST /api/control/input
+{"pane_id":"<pane_id>","conversation_key":"<conversation_key>","text":"...","keys":["enter"]}
+```
+
+Echo `conversation_key` in both POST bodies. JSON `null` means Codex is running but the conversation is unidentified. Preserve that `null` value.
+If the field is absent from state, omit it. Omitting the field keeps legacy pane-only behavior and skips conversation verification.
+
+Reads and writes with a stale identifier return `409 conversation_changed`. Resync and verify the destination before deciding whether to send again. Never retry input automatically.
+Two unidentified conversations in the same pane cannot be distinguished. Herdr verification and sending are separate operations.
+
+Both endpoints return `202` after Herdr accepts the request. UTF-8 text limits are 32 KiB for `agent.prompt` and 8 KiB for `pane.send_input`. Input accepts up to eight allowlisted keys per request. Bridge exposes a fixed set of operations, with no generic socket proxy or controls to close panes or workspaces.
+
+## Development
+
+See the [project guide](docs/README.md) for modules and related tests. Run these checks from the repository root.
+
+```bash
+pnpm install --frozen-lockfile
+pnpm run check
+pnpm test
+```
+
+`pnpm-lock.yaml` is the dependency lockfile. Use Node.js 22.13 or newer for
+pnpm commands. CI installs the frozen lockfile on Node.js 24, then checks
+syntax and runs the full test suite on Node.js 20, 22, and 24. To run those
+checks with an already installed dependency tree on Node.js 20, use
+`node scripts/check.js` and `node --test` directly.
+
+The syntax check automatically discovers `.js`, `.mjs`, and `.cjs` files
+under `src`, `public`, and `scripts`, including nested directories. Tests use
+Node's built-in test runner, jsdom for page interactions, and local test
+HTTP and Unix socket servers. Tests run without a live Herdr session, a browser download, or a real push provider. The manifest can be validated
+with `herdr plugin link <path> --disabled` in a disposable Herdr environment.
+
+`public/marked.js` bundles the `marked@18.4.2` npm release for offline use.
+The SHA-256 of `marked-18.4.2.tgz` is
+`87595069257039c0e0930d33d33db2a85dc94fe90035d3ee177832425b99d9df`.
+The UI uses its lexer and constructs DOM nodes itself. To update it, verify
+the npm tarball, record its digest, copy `lib/marked.esm.js` without the
+trailing source map directive, then append the package's complete `LICENSE`
+as a block comment. Check the table rules used by `ReplyTokenizer` before
+upgrading. Bump the asset versions and service worker cache together and run
+the tests above, including the Chinese typography and sparse table cases.
