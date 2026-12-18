@@ -61,6 +61,7 @@ node --test test/codex-client.test.js test/codex-conversation.test.js test/codex
 
 历史文档保留当时的实现、测试结果和限制。当前操作以使用说明为准。
 
+- [2026-11-18　Web 界面信息最小化审查与实施记录](reports/2026-11-18-web-ui-information-minimization-audit.md)
 - [2026-11-18　配对命令误报 Bridge 未运行](reports/2026-11-18-pair-bridge-not-running-analysis.md)
 - [2026-09-08　可靠性与界面优化](archive/2026-09-08-optimization-plan.md)
 - [2026-09-05　局域网实现与验证](archive/2026-09-05-implementation.md)
