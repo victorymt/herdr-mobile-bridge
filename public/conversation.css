@@ -1,4 +1,23 @@
-#conversation-messages { line-height: 1.65; overflow-wrap: anywhere; }
+#conversation-messages {
+  --heading: #233b79;
+  --link: #254fa8;
+  --inline: #67359a;
+  --code-bg: #f8faff;
+  --keyword: #7c3496;
+  --string: #00694f;
+  --number: #9c4912;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+:root[data-theme="dark"] #conversation-messages {
+  --heading: #cfdbff;
+  --link: #a9c7ff;
+  --inline: #d8b4ff;
+  --code-bg: #131a2b;
+  --keyword: #d7a8ff;
+  --string: #78e0bd;
+  --number: #ffc388;
+}
 #conversation-progress { color: var(--muted); margin: 18px 0 0; font-size: 14px; }
 #output-view-hint { margin-block: 0 12px; }
 #conversation-messages article + article { margin-top: 20px; }
@@ -12,21 +31,103 @@
   background: var(--glass);
   white-space: pre-wrap;
 }
-#conversation-messages p { margin: 0; white-space: pre-wrap; }
-#conversation-messages pre {
-  margin: 0;
-  padding: 12px 14px;
-  border: 1px solid var(--glass-edge);
-  border-radius: 14px;
-  background: var(--glass);
+#conversation-messages :is(p, blockquote, ul, ol, pre, h1, h2, h3, h4, h5, h6) { margin: 0; }
+#conversation-messages :is(article, blockquote, li) > * + :is(p, blockquote, ul, ol, .md-code, .md-scroll) { margin-top: 12px; }
+#conversation-messages p { white-space: pre-wrap; }
+#conversation-messages :is(h1, h2, h3, h4, h5, h6) {
+  color: var(--heading);
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.4;
+  text-wrap: pretty;
+}
+#conversation-messages h1 { font-size: 1.4rem; }
+#conversation-messages h2 { font-size: 1.23rem; }
+#conversation-messages h3 { font-size: 1.1rem; }
+#conversation-messages :is(h1, h2, h3, h4, h5, h6):not(:first-child) { margin-top: 22px; }
+#conversation-messages strong { color: var(--heading); font-weight: 700; }
+#conversation-messages del { color: var(--muted); }
+#conversation-messages hr { margin: 20px 0; border: 0; border-top: 1px solid var(--line); }
+#conversation-messages a { color: var(--link); text-decoration: underline; text-underline-offset: .2em; }
+#conversation-messages a strong { color: inherit; }
+#conversation-messages blockquote {
+  padding: 8px 14px;
+  border-inline-start: 3px solid var(--accent);
+  border-radius: 0 10px 10px 0;
+  background: var(--hover);
+}
+#conversation-messages :is(ul, ol) { padding-inline-start: 1.55em; }
+#conversation-messages li + li, #conversation-messages li > :is(ul, ol) { margin-top: 5px; }
+#conversation-messages li::marker { color: var(--link); font-weight: 650; }
+.md-task { position: relative; list-style: none; }
+.md-check {
+  position: absolute;
+  inset-inline-start: -1.5em;
+  top: .33em;
+  display: grid;
+  place-items: center;
+  width: 1em;
+  height: 1em;
+  border: 1.5px solid var(--faint);
+  border-radius: 5px;
+}
+.md-check.done { border-color: var(--success); background: var(--success); color: var(--on-accent); }
+.md-check.done::after {
+  content: "";
+  width: .25em;
+  height: .5em;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+
+/* Keep wide content inside its own scroll area on narrow phones. */
+.md-scroll {
+  max-width: 100%;
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-width: thin;
-  tab-size: 4;
-  font: inherit;
-  white-space: pre;
+  scrollbar-color: var(--faint) transparent;
+  touch-action: pan-x pan-y pinch-zoom;
+  /* The local layers cover each edge shadow when that edge is in view. */
+  background:
+    linear-gradient(to right, var(--code-bg) 40%, transparent) left / 28px 100% no-repeat local,
+    linear-gradient(to left, var(--code-bg) 40%, transparent) right / 28px 100% no-repeat local,
+    linear-gradient(to right, var(--line), transparent) left / 12px 100% no-repeat scroll,
+    linear-gradient(to left, var(--line), transparent) right / 12px 100% no-repeat scroll;
 }
-#conversation-messages :is(p, pre) + :is(p, pre) { margin-top: 12px; }
-#conversation-messages code { font: 0.9em/1.55 ui-monospace, "SFMono-Regular", Consolas, "Noto Sans Mono CJK SC", monospace; }
-#conversation-messages p code { background: var(--hover); padding: 2px 4px; border-radius: 5px; }
+:not(.md-code) > .md-scroll, .md-code {
+  background-color: var(--code-bg);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+:not(.md-code) > pre.md-scroll { padding: 12px; font-size: .875rem; white-space: pre; }
+#conversation-messages table { width: 100%; border-spacing: 0; font: inherit; font-size: .91rem; line-height: 1.5; font-variant-numeric: tabular-nums; }
+#conversation-messages :is(th, td) { padding: 9px .75em; min-width: 6em; max-width: 22em; text-align: start; vertical-align: top; }
+#conversation-messages th { color: var(--heading); background: var(--hover); font-weight: 650; }
+#conversation-messages td { border-top: 1px solid var(--line); }
+#conversation-messages [data-align="center"] { text-align: center; }
+#conversation-messages [data-align="right"] { text-align: right; }
+#conversation-messages code { font: .9em/1.55 ui-monospace, "SFMono-Regular", Consolas, "Noto Sans Mono CJK SC", monospace; }
+#conversation-messages :not(pre) > code {
+  color: var(--inline);
+  background: var(--hover);
+  padding: 2px 5px;
+  border-radius: 5px;
+  white-space: pre-wrap;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.md-code-bar { display: flex; align-items: center; justify-content: space-between; min-height: 36px; padding-inline: 14px 6px; color: var(--muted); font-size: 13px; }
+.md-code-bar span { font-weight: 600; }
+.md-code-bar button { color: var(--link); min-width: 48px; }
+.md-code pre { padding: 0 14px 13px; white-space: pre; tab-size: 4; border-radius: 0 0 14px 14px; }
+.md-code pre:focus-visible { outline-offset: -2px; }
+#conversation-messages pre code { display: block; font-size: .875rem; }
+.md-code .tok-keyword { color: var(--keyword); }
+.md-code .tok-string, .md-code .tok-insert { color: var(--string); }
+.md-code .tok-number { color: var(--number); }
+.md-code .tok-function { color: var(--link); }
+.md-code .tok-comment { color: var(--muted); }
+.md-code .tok-delete { color: var(--danger); }
 #conversation-messages small { display: block; color: var(--muted); margin-top: 5px; font-size: 13px; }

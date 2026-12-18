@@ -108,6 +108,9 @@ test('an edge swipe opens the drawer and a reverse swipe closes it without inter
   messages.innerHTML = '<pre><code>long code</code></pre>';
   document.body.append(messages);
   swipe(messages.querySelector('code'), 12, 180);
+  messages.innerHTML = '<div class="md-scroll"><table><tr><td>宽表格</td></tr></table></div>';
+  swipe(messages.querySelector('td'), 12, 180);
+  swipe(messages.querySelector('.md-scroll'), 12, 180);
   assert.equal(drawer.open, false);
   swipe(document.body, 12, 180);
   assert.equal(drawer.open, true);

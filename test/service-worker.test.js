@@ -158,16 +158,19 @@ test('the installed shell serves the versioned page and all its modules offline'
   const { window } = new JSDOM(html);
   t.after(() => window.close());
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const conversation = readFileSync(new URL('../public/conversation.js', import.meta.url), 'utf8');
   const manifest = JSON.parse(readFileSync(new URL('../public/manifest.webmanifest', import.meta.url), 'utf8'));
   const script = window.document.querySelector('script[type="module"]').getAttribute('src');
   const styles = [...window.document.querySelectorAll('link[rel="stylesheet"]')].map((node) => node.getAttribute('href'));
   const manifestPath = window.document.querySelector('link[rel="manifest"]').getAttribute('href');
   assert.equal(script, `/app.js?v=${version}`);
   assert.deepEqual(styles, [`/styles.css?v=${version}`, `/conversation.css?v=${version}`]);
-  const imports = [...app.matchAll(/^import .*? from ['"]\.\/([^'"]+)['"]/gm)].map((match) => `/${match[1]}`);
+  const imports = [...`${app}\n${conversation}`.matchAll(/^import .*? from ['"]\.\/([^'"]+)['"]/gm)].map((match) => `/${match[1]}`);
   assert.ok(imports.includes(`/shell.js?v=${version}`));
   assert.ok(imports.includes(`/ansi.js?v=${version}`));
   assert.ok(imports.includes(`/conversation.js?v=${version}`));
+  assert.ok(imports.includes(`/marked.js?v=${version}`));
+  assert.ok(imports.includes(`/code-color.js?v=${version}`));
   assert.ok(imports.some((path) => path.split('?')[0] === '/deep-link.js'));
   const assets = [manifest.start_url, '/index.html', script, ...styles, manifestPath, ...imports, ...manifest.icons.map((icon) => icon.src)];
   for (const path of assets) {

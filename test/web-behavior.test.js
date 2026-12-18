@@ -2,16 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { JSDOM, VirtualConsole } from 'jsdom';
+import { renderConversation } from '../public/conversation.js';
 
-const [html, app, ansi, deepLink, shell, conversation] = await Promise.all(
-  ['index.html', 'app.js', 'ansi.js', 'deep-link.js', 'shell.js', 'conversation.js'].map((name) => readFile(new URL(`../public/${name}`, import.meta.url), 'utf8')),
+const [html, app, ansi, deepLink, shell] = await Promise.all(
+  ['index.html', 'app.js', 'ansi.js', 'deep-link.js', 'shell.js'].map((name) => readFile(new URL(`../public/${name}`, import.meta.url), 'utf8')),
 );
-// jsdom does not load ES modules. Keep each dependency in its own scope and
-// run the complete production entrypoint, including boot and DOM listeners.
+// jsdom does not load ES modules. Inject the document-independent renderer
+// and run the browser-dependent modules inside the window.
 const script = `
 const { parseDeepLink } = (() => { ${deepLink.replace(/^export /gm, '')}; return { parseDeepLink }; })();
 const { ansiToText, renderAnsi } = (() => { ${ansi.replace(/^export /gm, '')}; return { ansiToText, renderAnsi }; })();
-const { renderConversation } = (() => { ${conversation.replace(/^export /gm, '')}; return { renderConversation }; })();
 ${shell.replace(/^export /gm, '')}
 ${app.replace(/^import .*;\n/gm, '')}
 `;
@@ -168,6 +168,7 @@ function page(t, { bootPending = false, signedIn = true, ownerSession = false, i
     if (path === '/api/discovery') return Promise.resolve(reply({ lan_proxy: { urls: [] } }));
     return Promise.resolve(reply({ ok: true }));
   };
+  window.renderConversation = renderConversation;
   beforeBoot?.(window);
   window.eval(script);
   const $ = (id) => window.document.getElementById(id);
@@ -682,6 +683,78 @@ test('Codex messages preserve formatting, selection and clipboard text without c
   assert.equal(messages.childNodes.length, 0);
   assert.equal(ui.$('copy-output').disabled, true);
   assert.equal(ui.cache(), undefined);
+});
+
+test('copying a highlighted block and copying the full Markdown transcript are independent', async (t) => {
+  const copied = [];
+  const ui = await codexPage(t, { beforeBoot(window) {
+    window.navigator.clipboard = { writeText: async (text) => { copied.push(text); } };
+  } });
+  const js = 'const html = "<em>标签</em>";\n\n  render(html);';
+  const shell = 'echo "你好"';
+  const markdown = ['## 使用方式', '', '```js', js, '```', '', '```sh', shell, '```', '```', '```'].join('\n');
+  const next = ui.hold(codexPath);
+  ui.fire(3000);
+  next.respond(codexOutput(markdown));
+  await tick();
+  const messages = ui.$('conversation-messages');
+  const buttons = messages.querySelectorAll('button[aria-label="复制代码"]');
+  assert.equal(buttons.length, 2, 'empty code blocks do not offer a copy action');
+  assert.equal(messages.querySelector('pre .tok-keyword').textContent, 'const');
+  ui.type('input-text', '未发送草稿');
+  buttons[0].click();
+  await tick();
+  assert.equal(ui.$('output-status-announcer').textContent, '代码已复制');
+  buttons[1].click();
+  await tick();
+  ui.click('copy-output');
+  await tick();
+  assert.deepEqual(copied, [js, shell, `你\n先检查\n\nCodex\n${markdown}\n（消息已截断）`]);
+  assert.equal(ui.$('input-text').value, '未发送草稿');
+  assert.doesNotMatch(JSON.stringify(ui.window.localStorage), /使用方式|标签|未发送草稿/);
+});
+
+test('the legacy copy path works on HTTP and discards a pending copy when its code is replaced', async (t) => {
+  const copied = [];
+  const ui = await codexPage(t, { beforeBoot(window) {
+    window.document.execCommand = (command) => {
+      assert.equal(command, 'copy');
+      copied.push(window.document.querySelector('body > textarea').value);
+      return true;
+    };
+  } });
+  const codeButton = () => ui.$('conversation-messages').querySelector('.md-code-bar button');
+  const next = ui.hold(codexPath);
+  ui.fire(3000);
+  next.respond(codexOutput('```sh\n  echo "测试"\n```'));
+  await tick();
+  const old = codeButton();
+  old.click();
+  await tick();
+  assert.deepEqual(copied, ['  echo "测试"']);
+  assert.equal(ui.window.document.querySelector('body > textarea'), null);
+  let deny;
+  let attempts = 0;
+  ui.window.navigator.clipboard = { writeText: () => new Promise((resolve, reject) => {
+    attempts++;
+    deny = reject;
+  }) };
+  old.click();
+  const replacement = ui.hold(codexPath);
+  ui.fire(3000);
+  replacement.respond(codexOutput('```sh\necho "替换"\n```'));
+  await tick();
+  assert.notEqual(codeButton(), old);
+  deny(new Error('denied'));
+  await tick();
+  old.click();
+  assert.equal(attempts, 1, 'a detached code block must not request clipboard access');
+  assert.deepEqual(copied, ['  echo "测试"']);
+  const current = codeButton();
+  ui.selectPane('pane-b');
+  await tick();
+  current.click();
+  assert.equal(attempts, 1);
 });
 
 test('raw mode survives reload, isolates late auto responses and accepts a terminal fallback in auto mode', async (t) => {

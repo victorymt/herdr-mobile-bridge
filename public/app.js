@@ -1,7 +1,7 @@
 import { parseDeepLink } from './deep-link.js';
-import { ansiToText, renderAnsi } from './ansi.js?v=37';
-import { renderConversation } from './conversation.js?v=37';
-import { setupDrawerSwipe, setupPanels, setupTheme, setupViewport } from './shell.js?v=37';
+import { ansiToText, renderAnsi } from './ansi.js?v=39';
+import { renderConversation } from './conversation.js?v=39';
+import { setupDrawerSwipe, setupPanels, setupTheme, setupViewport } from './shell.js?v=39';
 
 const $ = (id) => document.getElementById(id);
 const OUTPUT_VIEW_KEY = 'herdr-mobile-bridge:output-view';
@@ -731,7 +731,7 @@ function renderOutput(target = selectedTask()) {
   if (renderedMessages !== signature) {
     renderedMessages = signature;
     if (conversation) {
-      renderConversation(messages, conversation);
+      renderConversation(messages, conversation, copyOutput);
       announce(`已加载 ${conversation.messages.length} 条 Codex 消息`);
     } else messages.replaceChildren();
   }
@@ -1767,20 +1767,22 @@ function setupConnectivityListeners() {
   });
 }
 
-async function copyOutput() {
+async function copyOutput(code = null) {
   const target = taskTarget(selectedTask());
   if (!target || model.outputTarget !== target) return;
   const generation = model.sessionGeneration;
+  const text = code ? code.textContent : model.outputPlain;
   const current = () => generation === model.sessionGeneration && target === model.outputTarget
-    && target === taskTarget(selectedTask()) && text === model.outputPlain;
-  const text = String(model.outputPlain || ansiToText(model.output || ''));
+    && target === taskTarget(selectedTask()) && (code ? $('conversation-messages').contains(code) : text === model.outputPlain);
+  if (!current()) return;
   if (!text) { showToast('当前没有可复制的输出'); return; }
+  const success = code ? '代码已复制' : '输出已复制';
   try {
     if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
     else throw new Error('clipboard unavailable');
     if (!current()) return;
-    announce('输出已复制');
-    showToast('输出已复制');
+    announce(success);
+    showToast(success);
   } catch {
     if (!current()) return;
     const helper = document.createElement('textarea');
@@ -1789,7 +1791,7 @@ async function copyOutput() {
     let copied = false;
     try { copied = document.execCommand('copy'); } catch { copied = false; }
     helper.remove();
-    showToast(copied ? '输出已复制' : '无法自动复制，请长按输出文本');
+    showToast(copied ? success : '无法自动复制，请长按输出文本');
   }
 }
 
@@ -1839,7 +1841,7 @@ $('diagnostics-details')?.addEventListener('toggle', (event) => {
 });
 $('refresh-button').addEventListener('click', () => { $('refresh-button').classList.add('is-spinning'); void refreshState().catch(() => {}); });
 $('output-refresh').addEventListener('click', () => void loadPaneOutput());
-$('copy-output').addEventListener('click', copyOutput);
+$('copy-output').addEventListener('click', () => copyOutput());
 $('recover-draft').addEventListener('click', recoverDraft);
 for (const button of document.querySelectorAll('[data-output-view]')) {
   button.addEventListener('click', () => {

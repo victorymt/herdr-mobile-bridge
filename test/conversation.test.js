@@ -29,7 +29,99 @@ test('native replies keep chronological order, literal user input and accessible
   assert.equal(assistant.lastChild.querySelector('code').textContent, 'node --test');
 });
 
-test('native messages never create markup, images or links from untrusted text', (t) => {
+test('Markdown headings, quotes, lists and task states keep their structure', (t) => {
+  const text = [
+    '## 检查结果', '', '> 先看 *摘要*，再看 ~~旧版~~ **新版**。', '',
+    '---', '', '3. 整理', '   - [x] 构建', '   - [ ] 复测', '4. 收尾',
+  ].join('\n');
+  const container = render(t, { role: 'assistant', text });
+  assert.equal(container.querySelector('h2').textContent, '检查结果');
+  assert.equal(container.querySelector('blockquote p em').textContent, '摘要');
+  assert.equal(container.querySelector('blockquote del').textContent, '旧版');
+  assert.equal(container.querySelector('blockquote strong').textContent, '新版');
+  assert.equal(container.querySelector('hr + ol').start, 3);
+  assert.equal(container.querySelectorAll('ol > li').length, 2);
+  const checks = [...container.querySelectorAll('ol ul li.md-task [role="img"]')];
+  assert.deepEqual(checks.map((node) => node.getAttribute('aria-label')), ['已完成', '未完成']);
+  assert.deepEqual(checks.map((node) => node.parentElement.textContent), ['构建', '复测']);
+  assert.equal(container.querySelector('input, button'), null);
+});
+
+test('bold Chinese labels can touch punctuation and inline code without absorbing adjacent text', (t) => {
+  const text = [
+    '**状态：**正常，把**`app.js`**读一下，**测试（本地）**已经完成。',
+    '**结果：**3 个通过，**版本：**v1.2。',
+    '**保留 `**`：**原样，**[链接](https://example.org/a**b)**有效。',
+    '***重点*** 与 **嵌套 *斜体* 文字**，\\*\\*原样\\*\\*。',
+  ].join('\n');
+  const container = render(t, { role: 'assistant', text });
+  assert.deepEqual([...container.querySelectorAll('strong')].map((node) => node.textContent),
+    ['状态：', 'app.js', '测试（本地）', '结果：', '版本：', '保留 **：', '链接', '重点', '嵌套 斜体 文字']);
+  assert.equal(container.querySelector('strong code').textContent, 'app.js');
+  assert.equal(container.querySelector('strong a').href, 'https://example.org/a**b');
+  assert.equal(container.querySelector('strong em').textContent, '斜体');
+  assert.ok(container.textContent.endsWith('，**原样**。'));
+});
+
+test('bare URLs stop at Chinese punctuation while explicit destinations stay intact', (t) => {
+  const text = '访问 https://example.org，查看 https://example.org/中文。然后打开[报告](https://example.org/一、二)（https://example.org/abc）。';
+  const container = render(t, { role: 'assistant', text });
+  const links = [...container.querySelectorAll('a')];
+  assert.deepEqual(links.map((a) => decodeURI(a.href)),
+    ['https://example.org/', 'https://example.org/中文', 'https://example.org/一、二', 'https://example.org/abc']);
+  assert.equal(container.textContent, '访问 https://example.org，查看 https://example.org/中文。然后打开报告（https://example.org/abc）。');
+});
+
+test('tables keep headers, empty cells, alignment and inline styles in a keyboard-scrollable region', (t) => {
+  const text = [
+    '| 网络类型 | 重连前 | 恢复后 |',
+    '| :--- | :---: | ---: |',
+    '| `Wi-Fi` | | **48%** |',
+    '| 4G \\| 5G | 76% | 81% |',
+  ].join('\n');
+  const container = render(t, { role: 'assistant', text });
+  const region = container.querySelector('.md-scroll[role="region"][aria-label="表格"]');
+  assert.equal(region.tabIndex, 0);
+  const headings = [...region.querySelectorAll('thead th[scope="col"]')];
+  assert.deepEqual(headings.map((node) => node.dataset.align), ['left', 'center', 'right']);
+  const [first, second] = region.querySelectorAll('tbody tr');
+  assert.equal(first.cells[0].querySelector('code').textContent, 'Wi-Fi');
+  assert.equal(first.cells[1].textContent, '');
+  assert.equal(first.cells[2].querySelector('strong').textContent, '48%');
+  assert.equal(second.cells[0].textContent, '4G | 5G');
+  assert.equal(second.cells[2].dataset.align, 'right');
+});
+
+test('a table with extra columns keeps every original cell and does not affect the rest of the reply', (t) => {
+  const table = '| 命令 | 结果 |\n| --- | --- |\n| `a | b` | 末尾不能丢失 |';
+  const container = render(t, { role: 'assistant', text: `${table}\n\n**下方内容**` });
+  assert.equal(container.querySelector('.md-scroll[aria-label="表格原文"]').textContent, table);
+  assert.equal(container.querySelector('strong').textContent, '下方内容');
+});
+
+test('only explicit web links are navigable and Markdown images never load', (t) => {
+  const text = [
+    '[**报告**](https://example.org/report?x=1&amp;y=2 "测试记录") 和 <http://example.org/>',
+    '[相对](../report) [本地](/tmp/app.js) [文件](file:///tmp/app.js) [应用](vscode://file/path)',
+    '[协议](//example.org/path) [账户](https://name:pass@example.org/) [脚本](javascript:void(0))',
+    '[数据](data:text/html,test) ![图表](https://example.org/chart.png) ![](file:///tmp/pic.png)',
+    'a &amp; b &lt;img&gt; `&lt;img&gt;`',
+  ].join('\n');
+  const container = render(t, { role: 'assistant', text });
+  const links = [...container.querySelectorAll('a')];
+  assert.deepEqual(links.map((link) => link.href), ['https://example.org/report?x=1&y=2', 'http://example.org/']);
+  assert.equal(links[0].title, '测试记录');
+  assert.equal(links[0].querySelector('strong').textContent, '报告');
+  for (const link of links) {
+    assert.equal(link.target, '_blank');
+    assert.ok(link.relList.contains('noopener') && link.relList.contains('noreferrer'));
+  }
+  assert.equal(container.querySelector('img, [src], [onload], script'), null);
+  assert.match(container.textContent, /相对 本地 文件 应用\n协议 账户 脚本\n数据 \[图片：图表\] \[图片\]/);
+  assert.ok(container.textContent.endsWith('a & b <img> &lt;img&gt;'));
+});
+
+test('native messages never interpret embedded HTML or fence metadata as markup', (t) => {
   const payload = '<img src=x onerror=alert(1)><a href="https://example.org">link</a>';
   const container = render(t,
     { role: 'user', text: payload },
@@ -38,10 +130,22 @@ test('native messages never create markup, images or links from untrusted text',
   assert.equal(container.querySelector('img, a, script, [onclick], [onerror]'), null);
   assert.equal(container.querySelector('strong').textContent, payload);
   assert.equal(container.querySelector('pre code').textContent, payload);
+  assert.equal(container.querySelector('.md-code-bar span').textContent, '代码');
+});
+
+test('code language labels and colors stay separate from the copied code', (t) => {
+  const text = '```TypeScript title="demo.ts"\nconst n = 1; // **原样**\n```\n\n```diff\n+新增\n-移除\n```';
+  const container = render(t, { role: 'assistant', text });
+  const [ts, diff] = container.querySelectorAll('.md-code');
+  assert.equal(ts.querySelector('.md-code-bar span').textContent, 'typescript');
+  assert.equal(ts.querySelector('.tok-keyword').textContent, 'const');
+  assert.equal(ts.querySelector('pre code').textContent, 'const n = 1; // **原样**');
+  assert.equal(diff.querySelector('.tok-insert').textContent, '+新增');
+  assert.equal(diff.querySelector('.tok-delete').textContent, '-移除');
 });
 
 test('fenced blocks preserve indentation, delimiters, empty lines and long code verbatim', (t) => {
-  const code = ['\t**as written**', '', '```', '~~~', '─'.repeat(180), '````not a closing fence'];
+  const code = ['\t**as written**', '', '```', '~~~', '─'.repeat(180), '````not a closing fence', ''];
   const text = ['说明', '````markdown', ...code, '`````', '中间', '~~~js', 'let x = `原文`;', '~~~', '结束'].join('\r\n');
   const container = render(t, { role: 'assistant', text });
   const [first, second] = container.querySelectorAll('pre');
@@ -60,6 +164,27 @@ test('partially received fenced code stays readable and truncation is separate f
   assert.equal(container.querySelector('pre').textContent, 'const n = 1;\n  next()');
   assert.equal(container.querySelector('small').textContent, '消息已截断');
   assert.equal(container.querySelector('strong').textContent, '独立消息');
+});
+
+test('structured rendering falls back per reply for deeply nested, dense or definition-only input', (t) => {
+  const samples = ['> '.repeat(16) + '嵌套引用', '**粗体** '.repeat(800), '```js\n0\n```\n'.repeat(350), '[记录]: https://example.org/doc'];
+  const container = render(t,
+    ...samples.map((text) => ({ role: 'assistant', text })),
+    { role: 'assistant', text: '## 下一条' },
+  );
+  for (const [index, text] of samples.entries()) {
+    const article = container.children[index];
+    assert.equal(article.textContent, text);
+    assert.equal(article.querySelector('strong, blockquote, a'), null);
+  }
+  assert.equal(container.lastElementChild.querySelector('h2').textContent, '下一条');
+});
+
+test('very wide, sparse input cannot expand into thousands of padded cells', (t) => {
+  const text = 'x|'.repeat(100) + '\n' + '---|'.repeat(100) + '\n' + 'a|b\n'.repeat(100);
+  const container = render(t, { role: 'assistant', text });
+  assert.equal(container.querySelector('table'), null);
+  assert.equal(container.textContent.trimEnd(), text.trimEnd());
 });
 
 test('a new snapshot drops stale messages and ignores unexpected roles and empty text', (t) => {

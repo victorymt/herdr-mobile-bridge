@@ -1,78 +1,204 @@
-// Only render a small set of Markdown styles. All content stays in text nodes.
-function appendInline(parent, text, allowBold = true) {
-  const pattern = allowBold ? /`([^`\n]+)`|\*\*([^*\n]+)\*\*/g : /`([^`\n]+)`/g;
-  let start = 0;
-  for (const match of text.matchAll(pattern)) {
-    if (match.index > start) parent.append(text.slice(start, match.index));
-    const element = parent.ownerDocument.createElement(match[1] ? 'code' : 'strong');
-    if (match[1]) element.textContent = match[1];
-    else appendInline(element, match[2], false);
-    parent.append(element);
-    start = match.index + match[0].length;
-  }
-  if (start < text.length) parent.append(text.slice(start));
-}
+import { lexer, Tokenizer } from './marked.js?v=39';
+import { colorCode } from './code-color.js?v=39';
 
-function appendReply(article, text) {
-  const document = article.ownerDocument;
-  const lines = [];
-  let fence = '';
-
-  function flush() {
-    if (!lines.length && !fence) return;
-    const block = document.createElement(fence ? 'pre' : 'p');
-    if (fence) {
-      const code = document.createElement('code');
-      code.textContent = lines.join('\n');
-      block.tabIndex = 0;
-      block.setAttribute('role', 'region');
-      block.setAttribute('aria-label', '代码');
-      block.append(code);
-    } else {
-      appendInline(block, lines.join('\n'));
-    }
-    article.append(block);
-    lines.length = 0;
-  }
-
-  for (const line of text.split(/\r\n?|\n/)) {
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/s.exec(line);
-    if (fence) {
-      if (marker && marker[1].startsWith(fence) && !marker[2].trim()) {
-        flush();
-        fence = '';
-      } else {
-        lines.push(line);
+// Chinese prose often omits the space after a bold label ending in a
+// punctuation mark (e.g. **状态：**正常). Use Marked's mask so asterisks
+// inside code, links and escapes cannot close the label.
+class ReplyTokenizer extends Tokenizer {
+  emStrong(src, masked, previous = '') {
+    if (src.startsWith('**') && previous !== '*') {
+      const match = /^\*\*[^\s*](?:[^*\n]*[^\s*])?\*\*(?!\*)/.exec(masked.slice(-src.length));
+      if (match) {
+        const raw = src.slice(0, match[0].length);
+        const text = raw.slice(2, -2);
+        if (text.endsWith('：') || /\p{Script=Han}[\p{P}\p{S}]/u.test(previous + text[0])
+            || /[\p{P}\p{S}]\p{Script=Han}/u.test(text.at(-1) + src.slice(raw.length, raw.length + 1))) {
+          return { type: 'strong', raw, text, tokens: this.lexer.inlineTokens(text) };
+        }
       }
-    } else if (marker && !(marker[1][0] === '`' && marker[2].includes('`'))) {
-      flush();
-      fence = marker[1];
-    } else if (!line.trim()) {
-      flush();
-    } else {
-      lines.push(line);
     }
+    return super.emStrong(src, masked, previous);
   }
-  flush();
+
+  // Only shorten bare URLs. Explicit links may contain punctuation by design.
+  url(src) {
+    const token = super.url(src);
+    if (!token || !/^https?:\/\//i.test(token.href)) return token;
+    const end = token.raw.search(/[，。；：！？、（）「」『』【】《》“”‘’]/);
+    return end < 0 ? token : super.url(token.raw.slice(0, end));
+  }
 }
 
-export function renderConversation(container, conversation) {
-  const document = container.ownerDocument;
-  const fragment = document.createDocumentFragment();
+const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
+function decodeText(text) {
+  return text.replace(/&(amp|lt|gt|quot|apos|nbsp);/g, (_, name) => entities[name]);
+}
+
+// Use the lexer only. Model output never becomes HTML, arbitrary attributes or
+// image requests. Only explicit web destinations can open a browser tab.
+function webLink(href) {
+  if (!/^https?:\/\//i.test(href) || /[\s\u0000-\u001f\u007f\\]/.test(href)) return null;
+  try {
+    const url = new URL(href);
+    if (!url.username && !url.password) return url.href;
+  } catch { /* malformed URL */ }
+  return null;
+}
+
+function child(parent, tag, className) {
+  const node = parent.ownerDocument.createElement(tag);
+  if (className) node.className = className;
+  parent.append(node);
+  return node;
+}
+
+function region(parent, tag, label) {
+  const node = child(parent, tag, 'md-scroll');
+  node.tabIndex = 0;
+  node.setAttribute('role', 'region');
+  node.setAttribute('aria-label', label);
+  return node;
+}
+
+// GFM discards extra cells. This can hide part of a command containing
+// an unescaped pipe, so prefer the source table when a row is too wide.
+function hasExtraCells({ raw, header }) {
+  return raw.split('\n').slice(2).some((line) => {
+    const row = line.replace(/\\./g, 'x').trim().replace(/^\||\|$/g, '');
+    return row.split('|').length > header.length;
+  });
+}
+
+function codeBlock(parent, { lang, text }, onCopyCode) {
+  // Marked keeps the fence separator when the final line itself is blank.
+  // Copy the same line breaks as a block with its two fence lines removed.
+  if (lang !== undefined && text.endsWith('\n')) text = text.slice(0, -1);
+  const language = lang?.match(/^([a-z0-9_+#.-]{1,24})(?:\s|$)/i)?.[1].toLowerCase() || '';
+  const block = child(parent, 'div', 'md-code');
+  const bar = child(block, 'div', 'md-code-bar');
+  child(bar, 'span').textContent = language || '代码';
+  const code = child(region(block, 'pre', '代码'), 'code');
+  colorCode(code, text, language);
+  if (onCopyCode && text) {
+    const button = child(bar, 'button', 'text-button');
+    button.type = 'button';
+    button.textContent = '复制';
+    button.setAttribute('aria-label', '复制代码');
+    button.addEventListener('click', () => onCopyCode(code));
+  }
+  return code.childElementCount;
+}
+
+function renderReply(article, text, onCopyCode) {
+  // Bound nesting and DOM work per reply. GFM tables pad short rows to the
+  // header width, so guard against very wide, sparse input before lexing it.
+  let remaining = 2048;
+  const lines = text.split('\n');
+  const gfm = !lines.some((line) => (line.split('|').length - 1) * lines.length > 8192);
+
+  function render(parent, tokens, depth = 0) {
+    if (depth > 12) throw new RangeError('Markdown depth');
+    for (const token of tokens) {
+      if (--remaining < 0) throw new RangeError('Markdown size');
+      switch (token.type) {
+        case 'space': case 'def': case 'checkbox': break;
+        case 'text':
+          if (token.tokens) render(parent, token.tokens, depth + 1);
+          else parent.append(decodeText(token.text));
+          break;
+        case 'paragraph': case 'heading': case 'blockquote': case 'strong': case 'em': case 'del': {
+          const tag = token.type === 'heading' ? `h${token.depth}` : token.type === 'paragraph' ? 'p' : token.type;
+          render(child(parent, tag), token.tokens, depth + 1);
+          break;
+        }
+        case 'br': case 'hr': child(parent, token.type); break;
+        case 'codespan': child(parent, 'code').textContent = token.text; break;
+        case 'code':
+          // Count the toolbar, nested code elements and highlight spans too.
+          remaining -= 5 + codeBlock(parent, token, onCopyCode);
+          if (remaining < 0) throw new RangeError('Markdown code size');
+          break;
+        case 'list': {
+          const list = child(parent, token.ordered ? 'ol' : 'ul');
+          if (token.ordered && token.start !== 1) list.start = token.start;
+          for (const item of token.items) {
+            const li = child(list, 'li');
+            if (item.task) {
+              li.className = 'md-task';
+              const check = child(li, 'span', item.checked ? 'md-check done' : 'md-check');
+              check.setAttribute('role', 'img');
+              check.setAttribute('aria-label', item.checked ? '已完成' : '未完成');
+            }
+            render(li, item.tokens, depth + 1);
+          }
+          break;
+        }
+        case 'table': {
+          if (hasExtraCells(token)) {
+            region(parent, 'pre', '表格原文').textContent = token.raw;
+            break;
+          }
+          const table = child(region(parent, 'div', '表格'), 'table');
+          const head = child(table, 'thead');
+          const body = child(table, 'tbody');
+          for (const row of [token.header, ...token.rows]) {
+            const header = row === token.header;
+            const tr = child(header ? head : body, 'tr');
+            for (const cell of row) {
+              if (--remaining < 0) throw new RangeError('Markdown table size');
+              const td = child(tr, header ? 'th' : 'td');
+              if (header) td.scope = 'col';
+              if (cell.align) td.dataset.align = cell.align;
+              render(td, cell.tokens, depth + 1);
+            }
+          }
+          break;
+        }
+        case 'link': {
+          const href = webLink(decodeText(token.href));
+          const label = child(parent, href ? 'a' : 'span');
+          if (href) {
+            label.href = href;
+            label.target = '_blank';
+            label.rel = 'noopener noreferrer nofollow';
+            if (token.title) label.title = decodeText(token.title);
+          }
+          if (token.tokens.length) render(label, token.tokens, depth + 1);
+          else label.textContent = decodeText(token.href);
+          break;
+        }
+        case 'image': parent.append(token.text ? `[图片：${token.text}]` : '[图片]'); break;
+        case 'html':
+          if (token.block) child(parent, 'p').textContent = token.text;
+          else if (/^<br\s*\/?>$/i.test(token.text)) child(parent, 'br');
+          else parent.append(token.text);
+          break;
+        default: parent.append(token.text ?? token.raw);
+      }
+    }
+  }
+
+  try {
+    render(article, lexer(text, { gfm, tokenizer: new ReplyTokenizer() }));
+    if (!article.hasChildNodes()) child(article, 'p').textContent = text;
+  } catch {
+    // A malformed or unusually large reply must not break the other turns.
+    article.replaceChildren();
+    child(article, 'p').textContent = text;
+  }
+}
+
+export function renderConversation(container, conversation, onCopyCode) {
+  const fragment = container.ownerDocument.createDocumentFragment();
   for (const { role, text, truncated } of conversation.messages) {
     if (role !== 'user' && role !== 'assistant') continue;
     if (typeof text !== 'string' || !text.trim()) continue;
-    const article = document.createElement('article');
+    const article = child(fragment, 'article');
     article.dataset.role = role;
     article.setAttribute('aria-label', role === 'user' ? '你' : 'Codex');
     if (role === 'user') article.textContent = text;
-    else appendReply(article, text);
-    if (truncated) {
-      const note = document.createElement('small');
-      note.textContent = '消息已截断';
-      article.append(note);
-    }
-    fragment.append(article);
+    else renderReply(article, text, onCopyCode);
+    if (truncated) child(article, 'small').textContent = '消息已截断';
   }
   container.replaceChildren(fragment);
 }

@@ -305,12 +305,21 @@ Choose a reading mode under **⋯ → 显示内容** (Display).
 - **自动** (Auto, the default) shows user messages and final replies from up
   to the last 8 turns of the current Codex conversation. Long messages may
   be truncated. Images and audio appear as `[图片]` and `[音频]` placeholders.
-  Swipe horizontally inside a code block to see long lines. Copied text
-  includes role labels. The terminal appears automatically for approvals,
-  interactive prompts, or when the conversation cannot be verified.
+  The terminal appears automatically for approvals, interactive prompts,
+  or when the conversation cannot be verified.
 - **原始终端** (Raw terminal) always shows up to the last 80 lines of the
   selected Herdr pane. Use it to check commands, logs, and output from
   other agents. Copying returns plain text.
+
+Codex replies support Markdown headings, lists, task checkboxes, quotes,
+tables, emphasis, links and code. Your messages stay as typed. Only HTTP
+and HTTPS links open in a new tab. Images never load automatically.
+
+Swipe within a wide table or code block to see more. JavaScript, TypeScript,
+Python, JSON, shell and diff blocks support syntax colors. Tap **复制** on a
+block to copy just its code. The copy button below the conversation keeps
+the role labels and original Markdown. Very complex replies can fall back
+to plain text.
 
 The page refreshes about every 3 seconds, or every 10 seconds for idle and
 completed tasks. Below the output you can see the last successful read time
@@ -341,9 +350,13 @@ uniquely identify a loaded thread, and the pane's foreground working
 directory must exactly match the thread's directory. The phone hides the
 thread ID in task titles.
 
-When upgrading from an older version, save any drafts on the phone. From the
-project directory, update dependencies, restart Bridge with your usual
-startup options, and sign in again using the new pairing code.
+If native messages already work and only the web interface changed, save
+any drafts and reload the page. Tap **重新加载新版** if prompted. Your
+existing pairing stays valid.
+
+When upgrading from a version without native messages, save any drafts on
+the phone. From the project directory, update dependencies, restart Bridge
+with your usual startup options, and sign in again using the new pairing code.
 
 ```bash
 pnpm install --frozen-lockfile
@@ -459,6 +472,13 @@ Node's built-in test runner, jsdom for page interactions, and local test
 HTTP/Unix socket servers; no running Herdr server, browser download, or real
 push provider is required. The manifest can be validated
 with `herdr plugin link <path> --disabled` in a disposable Herdr environment.
+
+`public/marked.js` bundles the `marked@18.4.2` npm release for local and
+offline use. The UI uses its lexer and constructs DOM nodes itself. To
+update it, verify the npm tarball, copy `lib/marked.esm.js` without the
+trailing source map directive, then append the package's complete `LICENSE`
+as a block comment. Bump the asset versions and service worker cache together
+and run the tests above, including the Chinese typography cases.
 
 ## Configuration files
 
