@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { createHash, randomUUID } from 'node:crypto';
+import { mobileTitle } from './codex-conversation.js';
 import { makePushPayload } from './push.js';
 import { sanitizePaneStatus } from './state-store.js';
 import { pruneDeliveries } from './push-worker.js';
@@ -101,7 +102,7 @@ export function canonicalContext(payload, eventName) {
     if (!allowed.has(key)) continue;
     if (['pane_id', 'workspace_id', 'tab_id', 'agent', 'display_agent', 'title', 'agent_status', 'final_status', 'event_id'].includes(key)) {
       if (typeof value !== 'string' && typeof value !== 'number') continue;
-      const text = String(value).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 240);
+      const text = String(key === 'title' ? mobileTitle(value) : value).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 240);
       if (text) safe[key] = text;
     } else if (key === 'state_labels' && value && typeof value === 'object' && !Array.isArray(value)) {
       safe.state_labels = Object.fromEntries(Object.entries(value).slice(0, 32).flatMap(([name, label]) => {

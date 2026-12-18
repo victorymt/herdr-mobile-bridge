@@ -1,0 +1,250 @@
+import assert from 'node:assert/strict';
+import { getEventListeners, once } from 'node:events';
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { WebSocketServer } from 'ws';
+
+import { CodexClient } from '../src/codex-client.js';
+
+const FIRST = '01234567-89ab-7cde-8123-456789abcdef';
+const SECOND = '01234567-89ab-7cde-8123-456789abcdee';
+const THIRD = '01a287d4-f825-7442-97ba-ba18d204819a';
+const CWD = '/test/工作区';
+const thread = (id) => ({ id, ephemeral: false, cwd: CWD, source: 'vscode', parentThreadId: null, status: { type: 'idle' } });
+const turns = (id) => [
+  { id: 'last', items: [{ type: 'agentMessage', text: `中文🙂 ${id}` }] },
+  { id: 'first', items: [{ type: 'userMessage', content: [{ type: 'text', text: '你好' }] }] },
+];
+
+async function mockDaemon(t, intercept) {
+  const directory = await mkdtemp(join(tmpdir(), 'codex-client-'));
+  const socketPath = join(directory, 'test: #套接字.sock');
+  const server = http.createServer();
+  const daemon = new WebSocketServer({ server });
+  const connections = [];
+  t.after(async () => {
+    for (const client of daemon.clients) client.terminate();
+    daemon.close();
+    await new Promise((resolve) => server.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  });
+  daemon.on('connection', (socket, request) => {
+    const messages = [];
+    connections.push({ messages, path: request.url });
+    socket.on('message', (data) => {
+      const message = JSON.parse(data.toString());
+      messages.push(message);
+      if (intercept?.(message, socket)) return;
+      const { id, method, params } = message;
+      if (method === 'initialized') return;
+      let result;
+      if (method === 'initialize') result = { userAgent: 'test' };
+      if (method === 'thread/loaded/list') result = { data: [FIRST, SECOND, THIRD], nextCursor: null };
+      if (method === 'thread/read') result = { thread: thread(params.threadId) };
+      if (method === 'thread/turns/list') result = { data: turns(params.threadId), nextCursor: 'private' };
+      socket.send(JSON.stringify({ id, result }));
+    });
+  });
+  server.listen(socketPath);
+  await once(server, 'listening');
+  return { directory, socketPath, connections };
+}
+
+test('Codex resolves the daemon control socket symlink under CODEX_HOME', async (t) => {
+  const { directory, socketPath } = await mockDaemon(t);
+  const control = join(directory, 'app-server-control');
+  await mkdir(control);
+  const link = join(control, 'app-server-control.sock');
+  await symlink(socketPath, link);
+  const home = process.env.CODEX_HOME;
+  let client;
+  try {
+    process.env.CODEX_HOME = directory;
+    client = new CodexClient();
+  } finally {
+    if (home === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = home;
+  }
+  assert.equal(client.socketPath, link);
+  assert.deepEqual(await client.readConversation(FIRST), { thread: thread(FIRST), turns: turns(FIRST) });
+});
+
+test('Codex reads use isolated local connections and only request one descending summary page', async (t) => {
+  const { socketPath, connections } = await mockDaemon(t, ({ id, method }, socket) => {
+    if (method === 'thread/read') {
+      socket.send(JSON.stringify({ method: 'thread/status/changed', params: {} }));
+      socket.send(JSON.stringify({ id, method: 'item/commandExecution/requestApproval', params: {} }));
+    }
+  });
+  const client = new CodexClient({ socketPath });
+  const controller = new AbortController();
+  const ids = [FIRST, SECOND];
+  const results = await Promise.all(ids.map((id) => client.readConversation(id, { signal: controller.signal })));
+  assert.deepEqual(results, ids.map((id) => ({ thread: thread(id), turns: turns(id) })));
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+  assert.equal(connections.length, 2);
+  for (const { messages, path } of connections) {
+    assert.equal(path, '/');
+    assert.deepEqual(messages.map(({ method }) => method), [
+      'initialize', 'initialized', 'thread/loaded/list', 'thread/read', 'thread/turns/list',
+    ]);
+    assert.equal(messages[0].params.capabilities.experimentalApi, false);
+    assert.deepEqual(messages[1], { method: 'initialized' });
+    assert.deepEqual(messages[2].params, { limit: 512 });
+    const { threadId } = messages[3].params;
+    assert.deepEqual(messages[3].params, { threadId, includeTurns: false });
+    assert.deepEqual(messages[4].params, { threadId, limit: 8, sortDirection: 'desc', itemsView: 'summary' });
+  }
+});
+
+test('Codex resolves a unique native title prefix before reading the full active thread', async (t) => {
+  const metadata = { ...thread(THIRD), status: { type: 'active', activeFlags: [] } };
+  const { socketPath, connections } = await mockDaemon(t, ({ method, id }, socket) => {
+    if (method !== 'thread/read') return;
+    socket.send(JSON.stringify({ id, result: { thread: metadata } }));
+    return true;
+  });
+  const client = new CodexClient({ socketPath });
+  const result = await client.readConversation('01a287d4-f825-7442-97ba-ba18d', { cwd: CWD });
+  assert.deepEqual(result, { thread: metadata, turns: turns(THIRD) });
+  const messages = connections[0].messages;
+  assert.equal(messages[3].params.threadId, THIRD);
+  assert.equal(messages[4].params.threadId, THIRD);
+});
+
+test('Codex never reads metadata with missing, ambiguous, truncated or malformed loaded IDs', async (t) => {
+  let page;
+  const { socketPath, connections } = await mockDaemon(t, ({ method, id }, socket) => {
+    if (method !== 'thread/loaded/list') return;
+    socket.send(JSON.stringify({ id, result: page }));
+    return true;
+  });
+  const client = new CodexClient({ socketPath });
+  const tooMany = Array.from({ length: 512 }, (_, i) => `${SECOND.slice(0, -4)}${i.toString(16).padStart(4, '0')}`);
+  const cases = [
+    [FIRST, { data: [], nextCursor: null }],
+    [FIRST, { data: [SECOND], nextCursor: null }],
+    [FIRST.slice(0, 29), { data: [FIRST, SECOND], nextCursor: null }],
+    [THIRD.slice(0, 29), { data: [FIRST], nextCursor: null }],
+    [FIRST, { data: [FIRST], nextCursor: 'partial' }],
+    [FIRST, { data: [FIRST] }],
+    [FIRST, { data: [FIRST, FIRST], nextCursor: null }],
+    [FIRST, { data: [FIRST, 'bad id'], nextCursor: null }],
+    [FIRST, { data: [FIRST, 123], nextCursor: null }],
+    [FIRST, { data: FIRST, nextCursor: null }],
+    [THIRD, { data: [THIRD, ...tooMany], nextCursor: null }],
+  ];
+  for (const [id, result] of cases) {
+    page = result;
+    await assert.rejects(client.readConversation(id), { code: 'codex_protocol' });
+  }
+  assert.equal(connections.length, cases.length);
+  for (const { messages } of connections) {
+    assert.deepEqual(messages.map(({ method }) => method), ['initialize', 'initialized', 'thread/loaded/list']);
+  }
+});
+
+test('Codex validates the loaded thread identity, type, state and exact directory before requesting turns', async (t) => {
+  let override;
+  const { socketPath, connections } = await mockDaemon(t, ({ method, id }, socket) => {
+    if (method !== 'thread/read') return;
+    socket.send(JSON.stringify({ id, result: { thread: { ...thread(FIRST), ...override } } }));
+    return true;
+  });
+  const client = new CodexClient({ socketPath });
+  const cases = [
+    { id: SECOND }, { ephemeral: true }, { ephemeral: undefined }, { parentThreadId: SECOND },
+    { cwd: '/test' }, { cwd: `${CWD}/` }, { cwd: undefined },
+    { source: { subagent: 'review' } }, { source: { subAgent: 'compact' } }, { source: 'subAgent' },
+    { attachedToThreadId: SECOND }, { threadSource: 'subAgent' }, { canAcceptDirectInput: false },
+    { status: { type: 'active', activeFlags: ['waitingOnApproval'] } },
+    { status: { type: 'active', activeFlags: ['waitingOnUserInput'] } },
+    { status: { type: 'active' } }, { status: { type: 'active', activeFlags: ['unknown'] } },
+    { status: { type: 'notLoaded' } }, { status: { type: 'systemError' } }, { status: undefined },
+  ];
+  for (override of cases) await assert.rejects(client.readConversation(FIRST, { cwd: CWD }), { code: 'codex_protocol' });
+  assert.equal(connections.length, cases.length);
+  assert.ok(connections.every(({ messages }) => messages.at(-1).method === 'thread/read'));
+});
+
+test('Codex rejects invalid frames, RPC failures, oversized pages and early closes without disclosing their details', async (t) => {
+  const replies = [
+    (socket) => socket.send('private-invalid-json'),
+    (socket) => socket.send(Buffer.from('private-binary')),
+    (socket, id) => socket.send(JSON.stringify({ id, error: { message: 'private-data' } })),
+    (socket, id) => socket.send(JSON.stringify({ id: id + 1, result: { data: [] } })),
+    (socket, id) => socket.send(JSON.stringify({ id, result: { data: [null] } })),
+    (socket, id) => socket.send(JSON.stringify({ id, result: { data: Array(9).fill({ items: [] }) } })),
+    (socket, id) => socket.send(JSON.stringify({ id, result: { data: [], private: '🙂'.repeat(200) } })),
+    (socket) => socket.close(1011, 'private-close'),
+  ];
+  let reply;
+  const { socketPath, connections } = await mockDaemon(t, ({ method, id }, socket) => {
+    if (method !== 'thread/turns/list') return;
+    reply(socket, id);
+    return true;
+  });
+  const client = new CodexClient({ socketPath, maxPayloadBytes: 512 });
+  for (reply of replies) {
+    await assert.rejects(client.readConversation(FIRST), (error) => {
+      assert.match(error.message, /^codex_(protocol|unavailable)$/);
+      assert.equal(error.cause, undefined);
+      return true;
+    });
+  }
+  assert.equal(connections.length, replies.length);
+  assert.ok(connections.every(({ messages }) => messages.at(-1).method === 'thread/turns/list'));
+});
+
+test('Codex reads stop on cancellation or timeout and remove abort listeners', async (t) => {
+  const controller = new AbortController();
+  const { socketPath, connections } = await mockDaemon(t, ({ method }) => {
+    if (method !== 'thread/read') return;
+    controller.abort(new Error('private reason'));
+    return true;
+  });
+  const client = new CodexClient({ socketPath });
+  const { signal } = controller;
+  for (let i = 0; i < 2; i++) {
+    await assert.rejects(client.readConversation(FIRST, { signal }), {
+      name: 'AbortError', message: 'Codex read cancelled',
+    });
+    assert.equal(getEventListeners(signal, 'abort').length, 0);
+  }
+  assert.equal(connections.length, 1);
+  const opening = new AbortController();
+  const pending = client.readConversation(FIRST, { signal: opening.signal });
+  opening.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.equal(getEventListeners(opening.signal, 'abort').length, 0);
+  const impatient = new CodexClient({ socketPath, timeoutMs: 50 });
+  await assert.rejects(impatient.readConversation(FIRST), { code: 'codex_timeout' });
+  assert.ok(connections.every(({ messages }) => messages.every(({ method }) => method !== 'thread/turns/list')));
+});
+
+test('Codex client refuses remote addresses, invalid bounds, invalid IDs and missing local sockets', async (t) => {
+  const { socketPath, connections } = await mockDaemon(t);
+  for (const options of [
+    { socketPath: 'ws://localhost:8080/' },
+    { socketPath: `${socketPath}\0other` },
+    { socketPath: `${socketPath}${'长'.repeat(50)}` },
+    { socketPath: `${socketPath}-missing` },
+    { socketPath, timeoutMs: 0 },
+    { socketPath, maxPayloadBytes: 2 ** 31 },
+  ]) {
+    await assert.rejects(new CodexClient(options).readConversation(FIRST), { message: 'codex_unavailable' });
+  }
+  const client = new CodexClient({ socketPath });
+  const prefix = THIRD.slice(0, 29);
+  for (const id of [
+    'file:///fake', null, 0, THIRD.slice(0, 28), THIRD.slice(0, 30), `${prefix}...`, `${prefix}…`,
+    prefix.replace('-7442-', '-4442-'), prefix.replace('-97ba-', '-17ba-'), `${THIRD} `, `${prefix}\n`,
+  ]) {
+    await assert.rejects(client.readConversation(id), { code: 'codex_protocol' });
+  }
+  await assert.rejects(client.readConversation(FIRST, { cwd: '' }), { code: 'codex_protocol' });
+  assert.equal(connections.length, 0);
+});

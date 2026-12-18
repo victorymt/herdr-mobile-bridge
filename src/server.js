@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { isIP } from 'node:net';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { homedir, networkInterfaces } from 'node:os';
@@ -10,6 +10,8 @@ import { URL } from 'node:url';
 import QRCode from 'qrcode';
 
 import { AuthManager, constantTimeEqual, parseBearer } from './auth.js';
+import { CodexClient } from './codex-client.js';
+import { codexBinding, mobileConversation, mobileTitle } from './codex-conversation.js';
 import { EventBus, EventInputError } from './event-bus.js';
 import {
   HerdrApiError,
@@ -51,6 +53,7 @@ const MAX_SSE_CLIENTS = 128;
 const MAX_SSE_PENDING = 512;
 const MAX_SSE_QUEUE = 512;
 const MAX_CONTROL_IN_FLIGHT = 32;
+const MAX_CODEX_READS = 8;
 const MAX_STATIC_BYTES = 2 * 1024 * 1024;
 const MAX_DISCOVERY_QR_CODES = 8;
 const MAX_DISCOVERY_QR_URL_BYTES = 512;
@@ -301,7 +304,8 @@ function pick(value, keys) {
     const item = value[key];
     if (item === undefined || item === null) continue;
     if (typeof item === 'string') {
-      const text = cleanText(item, 240);
+      const title = key === 'title' || key === 'terminal_title_stripped' || (key === 'label' && item.includes(' | '));
+      const text = cleanText(title ? mobileTitle(item) : item, 240);
       if (text !== undefined) result[key] = text;
     } else if (typeof item === 'boolean') {
       result[key] = item;
@@ -315,7 +319,7 @@ function pick(value, keys) {
   return result;
 }
 
-function sanitiseSnapshot(snapshot, persistedStatuses = {}) {
+function sanitiseSnapshot(snapshot, persistedStatuses, secret, socketPath) {
   if (!snapshot || typeof snapshot !== 'object') return { version: undefined, protocol: undefined, workspaces: [], tabs: [], panes: [], agents: [] };
   const workspaceKeys = [
     'workspace_id', 'label', 'focused', 'index', 'worktree', 'tokens',
@@ -326,8 +330,10 @@ function sanitiseSnapshot(snapshot, persistedStatuses = {}) {
   const tabKeys = ['tab_id', 'workspace_id', 'label', 'focused', 'index'];
   const paneKeys = ['pane_id', 'workspace_id', 'tab_id', 'label', 'focused', 'agent', 'display_agent', 'agent_status', 'final_status', 'state_labels', 'title', 'terminal_title_stripped', 'revision'];
   const agentKeys = ['agent_id', 'pane_id', 'workspace_id', 'agent', 'display_agent', 'status', 'agent_status', 'final_status', 'title', 'state_labels'];
-  const panes = Array.isArray(snapshot.panes) ? snapshot.panes.map((pane) => {
+  const panes = Array.isArray(snapshot.panes) ? snapshot.panes.slice(0, 512).map((pane) => {
     const clean = pick(pane, paneKeys);
+    const binding = codexBinding(pane, secret, socketPath);
+    if (binding) clean.conversation_key = binding.key;
     const persisted = persistedStatuses?.[clean.pane_id];
     if (persisted && clean.agent_status === undefined) {
       clean.agent_status = persisted.agent_status || persisted.final_status;
@@ -343,7 +349,7 @@ function sanitiseSnapshot(snapshot, persistedStatuses = {}) {
     focused_pane_id: cleanText(snapshot.focused_pane_id, 256),
     workspaces: Array.isArray(snapshot.workspaces) ? snapshot.workspaces.slice(0, 256).map((value) => pick(value, workspaceKeys)) : [],
     tabs: Array.isArray(snapshot.tabs) ? snapshot.tabs.slice(0, 512).map((value) => pick(value, tabKeys)) : [],
-    panes: panes.slice(0, 512),
+    panes,
     agents: Array.isArray(snapshot.agents) ? snapshot.agents.slice(0, 512).map((value) => pick(value, agentKeys)) : [],
   };
 }
@@ -632,6 +638,9 @@ export class BridgeServer {
       if (/^\d{1,64}$/.test(processStartTime)) this.runtimeMetadata.process_start_time = processStartTime;
     }
     this.herdrClient = options.herdrClient;
+    this.codexClient = options.codexClient ?? new CodexClient();
+    this.conversationSecret = randomBytes(32);
+    this.codexReads = 0;
     this.networkInterfaces = options.networkInterfaces || networkInterfaces;
     // `loadConfig()` exposes canonical push-policy names. Keep historical
     // aliases usable for embedders constructing BridgeServer directly, while
@@ -972,7 +981,7 @@ export class BridgeServer {
       }
     }
     res.setHeader('access-control-allow-methods', 'GET,POST,DELETE,OPTIONS');
-    res.setHeader('access-control-allow-headers', 'Authorization,Content-Type,X-CSRF-Token,X-Herdr-Bridge-Secret,X-Bridge-Token,Last-Event-ID');
+    res.setHeader('access-control-allow-headers', 'Authorization,Content-Type,X-CSRF-Token,X-Conversation-Key,X-Herdr-Bridge-Secret,X-Bridge-Token,Last-Event-ID');
     res.setHeader('access-control-expose-headers', 'Content-Type,Content-Length,Retry-After');
     res.setHeader('x-content-type-options', 'nosniff');
     res.setHeader('referrer-policy', 'no-referrer');
@@ -1237,9 +1246,13 @@ export class BridgeServer {
       const runtime = await this.store.getRuntime();
       if (runtime.socket_path && runtime.socket_path !== this.config.socketPath) this.updateSocketPath(runtime.socket_path);
     } catch { /* use the injected/configured path */ }
+    const socketPath = this.config.socketPath;
     const snapshot = await this.herdrClient.snapshot();
     const statuses = await this.store.listPaneStatuses().catch(() => ({}));
-    const clean = sanitiseSnapshot(snapshot, statuses);
+    for (const status of Object.values(statuses)) {
+      if (status?.title) status.title = mobileTitle(status.title);
+    }
+    const clean = sanitiseSnapshot(snapshot, statuses, this.conversationSecret, socketPath);
     const body = {
       ok: true,
       generated_at: new Date().toISOString(),
@@ -1292,7 +1305,7 @@ export class BridgeServer {
     ]) {
       if (runtime?.[key] !== undefined) runtimeFields[key] = runtime[key];
     }
-    const panes = Array.isArray(state?.panes) ? state.panes : [];
+    const panes = Array.isArray(state?.panes) ? state.panes.map(({ conversation_key, ...pane }) => pane) : [];
     const workspaces = Array.isArray(state?.workspaces) ? state.workspaces : [];
     const tabs = Array.isArray(state?.tabs) ? state.tabs : [];
     const agents = Array.isArray(state?.agents) ? state.agents : [];
@@ -1498,6 +1511,40 @@ export class BridgeServer {
     }
   }
 
+  async verifyConversation(paneId, key) {
+    // Never certify a send or return a transcript from the cached state.
+    const socketPath = this.config.socketPath;
+    const snapshot = await this.herdrClient.snapshot();
+    const panes = Array.isArray(snapshot?.panes) ? snapshot.panes.filter((pane) => pane?.pane_id === paneId) : [];
+    const binding = panes.length === 1 && codexBinding(panes[0], this.conversationSecret, socketPath);
+    if (!binding || socketPath !== this.config.socketPath || !constantTimeEqual(binding.key, key)) {
+      this.invalidateStateCache();
+      throw Object.assign(new Error('conversation changed, refresh state'), { status: 409, code: 'conversation_changed' });
+    }
+    return binding;
+  }
+
+  async readCodex(binding, res) {
+    if (binding.blocked || this.codexReads >= MAX_CODEX_READS || res.destroyed) return null;
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    res.once('close', abort);
+    this.codexReads++;
+    try {
+      const result = await this.codexClient.readConversation(binding.marker, {
+        cwd: binding.cwd, signal: controller.signal,
+      });
+      return mobileConversation(result, binding);
+    } catch {
+      // No daemon, unsupported protocol, empty thread, or ambiguous match.
+      // Never forward RPC errors or metadata to the phone or bridge logs.
+      return null;
+    } finally {
+      this.codexReads--;
+      res.off('close', abort);
+    }
+  }
+
   async handleOutput(req, res, url, encodedPaneId) {
     if (rejectUnexpectedBody(req, res)) return;
     const paneId = decodeSegment(encodedPaneId);
@@ -1519,11 +1566,23 @@ export class BridgeServer {
       const code = String(error?.message || '').startsWith('lines ') ? 'invalid_lines' : 'invalid_read_options';
       return writeError(res, 400, code, error.message);
     }
+    const key = req.headers?.['x-conversation-key'];
+    if (key !== undefined) {
+      const binding = await this.verifyConversation(paneId, key);
+      if (url.searchParams.get('view') === 'auto' && !binding.blocked) {
+        const conversation = await this.readCodex(binding, res);
+        if (res.destroyed) return;
+        const current = await this.verifyConversation(paneId, key);
+        if (conversation && !current.blocked) return writeJson(res, 200, { ok: true, pane_id: paneId, conversation });
+      }
+    }
+    if (res.destroyed) return;
     const read = await this.herdrClient.readPane(paneId, lines, {
       source,
       format,
       stripAnsi,
     });
+    if (key !== undefined) await this.verifyConversation(paneId, key);
     const text = typeof read === 'string'
       ? read
       : [read?.text, read?.output, read?.ansi].find((value) => typeof value === 'string') || '';
@@ -1587,7 +1646,10 @@ export class BridgeServer {
     const text = assertPromptText(body.text);
     // Do not return the raw agent response: it can contain cwd/session
     // metadata that is intentionally omitted from the mobile snapshot.
-    await this.withControlGuard(paneId, () => this.herdrClient.promptAgent(paneId, text));
+    await this.withControlGuard(paneId, async () => {
+      if (body.conversation_key !== undefined) await this.verifyConversation(paneId, body.conversation_key);
+      return this.herdrClient.promptAgent(paneId, text);
+    });
     this.invalidateStateCache();
     writeJson(res, 202, { ok: true, accepted: true, pane_id: paneId });
   }
@@ -1604,10 +1666,10 @@ export class BridgeServer {
     const text = assertInputText(body.text ?? '');
     const keys = normaliseInputKeys(body.keys ?? []);
     if (!text && keys.length === 0) throw new TypeError('pane input requires text or at least one key');
-    await this.withControlGuard(paneId, () => this.herdrClient.sendPaneInput(paneId, {
-      text,
-      keys,
-    }));
+    await this.withControlGuard(paneId, async () => {
+      if (body.conversation_key !== undefined) await this.verifyConversation(paneId, body.conversation_key);
+      return this.herdrClient.sendPaneInput(paneId, { text, keys });
+    });
     this.invalidateStateCache();
     writeJson(res, 202, { ok: true, accepted: true, pane_id: paneId });
   }
