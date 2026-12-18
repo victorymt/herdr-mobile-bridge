@@ -1,8 +1,8 @@
 // Bump the shell cache whenever the dashboard assets change.  The service
 // worker is cache-first for the app shell, so keeping the old name would leave
 // existing phones serving stale JavaScript (including missing control views).
-const CACHE_NAME = 'herdr-mobile-v34';
-const APP_SHELL = ['/', '/index.html', '/styles.css?v=34', '/app.js?v=34', '/ansi.js', '/deep-link.js', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png'];
+const CACHE_NAME = 'herdr-mobile-v35';
+const APP_SHELL = ['/', '/index.html', '/styles.css?v=35', '/app.js?v=35', '/ansi.js', '/deep-link.js', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', (event) => {
   // Keep an updated worker in the waiting phase until the open page gives

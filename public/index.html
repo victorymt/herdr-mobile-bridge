@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0c1015">
   <meta name="description" content="Herdr 智能体移动控制台">
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="stylesheet" href="/styles.css?v=34">
+  <link rel="stylesheet" href="/styles.css?v=35">
   <title>Herdr · 移动控制台</title>
 </head>
 <body>
@@ -157,11 +157,12 @@
             <label class="sr-only" for="input-text">回复内容</label>
             <button type="button" class="icon-button" id="input-tools-toggle" aria-label="终端按键和更多输入选项" title="终端按键和更多输入选项" aria-expanded="false" aria-controls="terminal-keys input-text-button new-task"><svg class="glyph" aria-hidden="true"><use href="#i-plus"></use></svg></button>
             <textarea id="input-text" rows="3" data-max-bytes="8192" aria-describedby="input-help input-count" placeholder="输入回复或指令…" spellcheck="false"></textarea>
-            <div class="control-meta"><span id="input-help">留空可单发回车</span><span id="input-count">0 / 8K</span></div>
+            <div class="control-meta"><span id="input-help">单发回车请使用终端按键</span><span id="input-count">0 / 8K</span></div>
             <p class="form-error" id="input-error" role="alert" aria-live="polite"></p>
-            <div class="reply-actions"><button class="primary-button" type="button" data-input-key="enter" aria-label="输入并回车" title="输入并回车"><svg class="glyph" aria-hidden="true"><use href="#i-send"></use></svg><span>输入并回车</span><span class="button-spinner" aria-hidden="true"></span></button><button class="secondary-button" type="submit" id="input-text-button"><span>仅输入文字</span><span class="button-spinner" aria-hidden="true"></span></button></div>
+            <div class="reply-actions"><button class="primary-button" type="submit" id="reply-button" aria-label="发送回复并回车" title="发送回复并回车" disabled><svg class="glyph" aria-hidden="true"><use href="#i-send"></use></svg><span>发送回复</span><span class="button-spinner" aria-hidden="true"></span></button><button class="secondary-button" type="button" id="input-text-button"><span>仅输入文字</span><span class="button-spinner" aria-hidden="true"></span></button></div>
             <details class="terminal-tools" id="terminal-keys"><summary>终端按键<small>只发按键，保留草稿</small></summary>
             <div class="keypad" aria-label="常用终端按键">
+              <button type="button" class="key-button" data-input-key="enter" aria-label="单发回车">回车</button>
               <button type="button" class="key-button" data-input-key="escape">Esc</button>
               <button type="button" class="key-button" data-input-key="tab">Tab</button>
               <button type="button" class="key-button" data-input-key="backspace">⌫</button>
@@ -202,6 +203,6 @@
     <div class="update-banner" id="update-banner" role="status" hidden><span>发现新版界面，可安全更新。</span><button class="secondary-button" id="update-reload" type="button">重新加载新版</button></div>
   </main>
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
-  <script src="/app.js?v=34" type="module"></script>
+  <script src="/app.js?v=35" type="module"></script>
 </body>
 </html>

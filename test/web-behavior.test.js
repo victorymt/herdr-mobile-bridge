@@ -142,11 +142,12 @@ function page(t, { bootPending = false, signedIn = true, ownerSession = false, i
   window.eval(script);
   const $ = (id) => window.document.getElementById(id);
   const click = (id) => $(id).click();
+  const type = (id, value) => { $(id).value = value; $(id).dispatchEvent(new window.Event('input', { bubbles: true })); };
   const change = (id, value) => { $(id).value = value; $(id).dispatchEvent(new window.Event('change', { bubbles: true })); };
   const submit = (id) => $(id).dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
   const login = () => { change('login-method', 'token'); $('token').value = 'test-token'; submit('login-form'); };
   return {
-    window, $, click, change, submit, login, hold, requests, streams, boot,
+    window, $, click, type, change, submit, login, hold, requests, streams, boot,
     cache: () => JSON.parse(window.localStorage.getItem(CACHE_KEY) || 'null')?.data,
     setState: (value) => { currentState = value; },
     connectivity(value) { online = value; window.dispatchEvent(new window.Event(value ? 'online' : 'offline')); },
@@ -481,8 +482,9 @@ for (const status of ['blocked', 'done']) {
     assert.ok(extraKeys, 'extra terminal keys belong in a details disclosure');
     assert.equal(extraKeys.open, false);
     const enter = ui.window.document.querySelector('[data-input-key="enter"]');
-    assert.equal(enter.closest('details'), null);
-    assert.equal(enter.textContent.trim(), '输入并回车');
+    assert.equal(enter.closest('details'), extraKeys);
+    assert.equal(ui.$('reply-button').closest('details'), null);
+    assert.equal(ui.$('reply-button').disabled, true);
   });
 }
 
@@ -551,8 +553,8 @@ test('reply and Enter sends the selected pane, text, and enter key through the e
   await tick();
   ui.$('task-list').querySelector('[data-open-pane="pane-b"]').click();
   await tick();
-  ui.$('input-text').value = 'yes，继续';
-  ui.window.document.querySelector('[data-input-key="enter"]').click();
+  ui.type('input-text', 'yes，继续');
+  ui.click('reply-button');
   await tick();
   const inputs = ui.requests.filter((request) => request.path === '/api/control/input');
   assert.equal(inputs.length, 1);
@@ -560,7 +562,33 @@ test('reply and Enter sends the selected pane, text, and enter key through the e
   assert.deepEqual(JSON.parse(inputs[0].options.body), { pane_id: 'pane-b', text: 'yes，继续', keys: ['enter'] });
   assert.equal(ui.$('attention-view').hidden, false);
   assert.equal(ui.$('input-text').value, '');
+  assert.equal(ui.$('reply-button').disabled, true);
   assert.equal(ui.requests.some((request) => request.path === '/api/control/prompt' || request.path.startsWith('/api/focus/')), false);
+});
+
+test('blank replies never send Enter, while the explicit key preserves the current draft', async (t) => {
+  const ui = page(t, { url: 'http://localhost/?pane=pane-a' });
+  await tick();
+  const inputs = () => ui.requests.filter(({ path }) => path === '/api/control/input')
+    .map(({ options }) => JSON.parse(options.body));
+  for (const text of ['', '  \n　']) {
+    ui.type('input-text', text);
+    assert.equal(ui.$('reply-button').disabled, true);
+    ui.click('reply-button');
+    ui.submit('input-form');
+  }
+  assert.deepEqual(inputs(), []);
+  ui.type('input-text', '保留草稿');
+  ui.click('input-tools-toggle');
+  ui.window.document.querySelector('[data-input-key="enter"]').click();
+  await tick();
+  assert.deepEqual(inputs(), [{ pane_id: 'pane-a', text: '', keys: ['enter'] }]);
+  assert.equal(ui.$('input-text').value, '保留草稿');
+  ui.click('input-text-button');
+  await tick();
+  assert.deepEqual(inputs()[1], { pane_id: 'pane-a', text: '保留草稿', keys: [] });
+  assert.equal(ui.$('input-text').value, '');
+  assert.equal(ui.$('reply-button').disabled, true);
 });
 
 // Capture longer timers without slowing down DOM boot or the test runner.
@@ -696,13 +724,13 @@ test('terminal keys leave drafts untouched and a reply refreshes the same output
   await tick();
   ui.click('tab-output');
   await tick();
-  ui.$('input-text').value = '继续';
+  ui.type('input-text', '继续');
   ui.window.document.querySelector('[data-input-key="up"]').click();
   await tick();
   const body = () => JSON.parse(ui.requests.filter((req) => req.path === '/api/control/input').at(-1).options.body);
   assert.deepEqual(body(), { pane_id: 'pane-a', text: '', keys: ['up'] });
   assert.equal(ui.$('input-text').value, '继续');
-  ui.window.document.querySelector('[data-input-key="enter"]').click();
+  ui.click('reply-button');
   await tick();
   assert.deepEqual(body(), { pane_id: 'pane-a', text: '继续', keys: ['enter'] });
   assert.equal(ui.$('input-text').value, '');

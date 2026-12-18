@@ -126,9 +126,9 @@ test('service worker notification clicks preserve same-origin attention links an
 });
 
 test('service worker shell cache includes the deep-link module and current version', () => {
-  assert.match(SERVICE_WORKER_SOURCE, /herdr-mobile-v34/);
+  assert.match(SERVICE_WORKER_SOURCE, /herdr-mobile-v35/);
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
-  for (const asset of ['/app.js?v=34', '/styles.css?v=34']) {
+  for (const asset of ['/app.js?v=35', '/styles.css?v=35']) {
     assert.ok(html.includes(`"${asset}"`));
     assert.ok(SERVICE_WORKER_SOURCE.includes(`'${asset}'`));
   }

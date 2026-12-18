@@ -283,8 +283,8 @@ seconds for idle and completed tasks. The timestamp shows the last successful
 read. Reads stop while offline or in the background. Scrolling up, pausing, or
 clearing the preview suspends updates until you resume or jump to the latest output.
 
-Use **Input and Enter** to send a reply, or leave the field blank to send Enter
-alone. Terminal keys such as arrows and Escape leave the draft untouched.
+**Send reply** sends text followed by Enter. Blank replies are disabled.
+Use the terminal keypad to send Enter, arrows, or Escape without sending the draft.
 Reply and task drafts stay separate for each pane in page memory and are
 cleared on reload or logout. If a pane disappears, choose another task before sending.
 

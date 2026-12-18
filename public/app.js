@@ -736,7 +736,8 @@ function renderPaneSelect() {
   if (outputTarget) outputTarget.textContent = targetLabel;
   const controlTarget = $('control-target-name');
   if (controlTarget) controlTarget.textContent = targetLabel;
-  for (const button of [$('prompt-button'), $('input-text-button'), ...document.querySelectorAll('[data-input-key]')].filter(Boolean)) {
+  updateReplyActions();
+  for (const button of [$('prompt-button'), ...document.querySelectorAll('[data-input-key]')]) {
     button.disabled = !model.connected || !current || !available || model.controlBusy;
   }
   const attentionFocus = $('attention-focus-button');
@@ -1020,7 +1021,7 @@ function resetSession() {
   model.controlBusy = false;
   for (const id of ['prompt-text', 'input-text']) $(id).value = '';
   for (const id of ['prompt-error', 'input-error']) clearControlError(id);
-  for (const button of [$('prompt-button'), $('input-text-button'), ...document.querySelectorAll('[data-input-key]')]) {
+  for (const button of [$('prompt-button'), $('reply-button'), $('input-text-button'), ...document.querySelectorAll('[data-input-key]')]) {
     button.dataset.busy = 'false';
     button.classList.remove('is-loading');
   }
@@ -1386,11 +1387,19 @@ function enforceByteLimit(field) {
   field.dataset.byteLength = String(byteLength(field.value));
 }
 
+function updateReplyActions() {
+  const input = $('input-text');
+  const unavailable = !model.connected || input.disabled || model.controlBusy;
+  $('reply-button').disabled = unavailable || !input.value.trim();
+  $('input-text-button').disabled = unavailable || !input.value;
+}
+
 function updateControlCounts() {
   const prompt = $('prompt-text');
   const input = $('input-text');
   enforceByteLimit(prompt);
   enforceByteLimit(input);
+  updateReplyActions();
   if (prompt && $('prompt-count')) $('prompt-count').textContent = `${byteLength(prompt.value).toLocaleString('zh-CN')} / 32K`;
   if (input && $('input-count')) $('input-count').textContent = `${byteLength(input.value).toLocaleString('zh-CN')} / 8K`;
 }
@@ -1487,31 +1496,31 @@ async function sendAgentPrompt(event) {
   }
 }
 
-async function sendPaneInput({ key, event } = {}) {
-  event?.preventDefault();
+async function sendPaneInput(button) {
   if (model.controlBusy) return;
   const generation = model.sessionGeneration;
   const paneId = model.selectedPane;
-  const text = key && key !== 'enter' ? '' : $('input-text').value;
-  const keys = key ? [key] : [];
+  const key = button.dataset.inputKey;
+  const reply = button === $('reply-button');
+  const text = key ? '' : $('input-text').value;
+  const keys = key ? [key] : reply ? ['enter'] : [];
   clearControlError('input-error');
   if (!model.connected) { $('input-error').textContent = '当前离线，恢复连接后才能发送输入。'; return; }
   const pane = model.panes.find((item) => item.pane_id === paneId);
   if (!pane) { $('input-error').textContent = '请先选择可用的任务。'; return; }
-  if (!text && !keys.length) { $('input-error').textContent = '请输入文字或选择一个按键。'; return; }
+  // Even a programmatic submit must never confirm a terminal prompt by accident.
+  if (reply && !text.trim()) return;
+  if (!text && !key) { $('input-error').textContent = '请输入文字或选择一个按键。'; return; }
   const name = paneIdentity(pane);
   if (['ctrl+c', 'ctrl+d', 'ctrl+z'].includes(key) && typeof window.confirm === 'function' && !window.confirm(`向“${name}”发送 ${key}？`)) return;
-  const button = key
-    ? [...document.querySelectorAll('[data-input-key]')].find((node) => node.dataset.inputKey === key)
-    : $('input-text-button');
-  if (button) { button.disabled = true; button.classList.add('is-loading'); }
+  button.classList.add('is-loading');
   model.controlBusy = true;
   renderPaneSelect();
   try {
     await api('/api/control/input', { method: 'POST', body: JSON.stringify({ pane_id: paneId, text, keys }) });
     if (generation !== model.sessionGeneration) return;
     finishSubmission(paneId, 'input', text);
-    const result = key === 'enter' ? (text ? '已输入并回车' : '已发送回车') : key ? `已发送 ${key}` : '文字已输入，尚未回车';
+    const result = reply ? '回复已发送' : key ? `已发送 ${key === 'enter' ? '回车' : key}` : '文字已输入，尚未回车';
     showToast(paneId === model.selectedPane ? result : `${name} · ${result}`);
   } catch (error) {
     if (generation !== model.sessionGeneration) return;
@@ -1520,7 +1529,7 @@ async function sendPaneInput({ key, event } = {}) {
   } finally {
     if (generation === model.sessionGeneration) {
       model.controlBusy = false;
-      if (button) button.classList.remove('is-loading');
+      button.classList.remove('is-loading');
       renderPaneSelect();
     }
   }
@@ -2164,11 +2173,14 @@ $('push-button').addEventListener('click', enablePush);
 $('focus-list').addEventListener('click', (event) => { const id = event.target.closest('[data-focus-pane]')?.dataset.focusPane; if (id) void focusPane(id); });
 $('workspace-list').addEventListener('click', (event) => { const id = event.target.closest('[data-focus-workspace]')?.dataset.focusWorkspace; if (id) void focusWorkspace(id); });
 $('prompt-form').addEventListener('submit', sendAgentPrompt);
-$('input-form').addEventListener('submit', (event) => void sendPaneInput({ event }));
+$('input-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  void sendPaneInput($('reply-button'));
+});
 $('prompt-text').addEventListener('input', () => { clearControlError('prompt-error'); updateControlCounts(); });
 $('input-text').addEventListener('input', () => { clearControlError('input-error'); updateControlCounts(); });
-document.querySelectorAll('[data-input-key]').forEach((button) => {
-  button.addEventListener('click', () => void sendPaneInput({ key: button.dataset.inputKey }));
+document.querySelectorAll('[data-input-key], #input-text-button').forEach((button) => {
+  button.addEventListener('click', () => void sendPaneInput(button));
 });
 document.querySelectorAll('button[data-view]').forEach((button) => button.addEventListener('click', () => {
   if (button.contains($('other-blocked-count')) && !$('other-blocked-count').hidden) model.taskFilter = 'all';
