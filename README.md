@@ -313,13 +313,19 @@ Choose a reading mode under **⋯ → 显示内容** (Display).
 
 Codex replies support Markdown headings, lists, task checkboxes, quotes,
 tables, emphasis, links and code. Your messages stay as typed. Only HTTP
-and HTTPS links open in a new tab. Images never load automatically.
+and HTTPS links open in a new tab. Local file references show the path and
+line number as selectable text. Images never load automatically.
 
-Swipe within a wide table or code block to see more. JavaScript, TypeScript,
-Python, JSON, shell and diff blocks support syntax colors. Tap **复制** on a
-block to copy just its code. The copy button below the conversation keeps
-the role labels and original Markdown. Very complex replies can fall back
-to plain text.
+Swipe horizontally inside wide tables and code blocks. When they fit on
+screen, swiping right from the left edge opens the task drawer. JavaScript,
+TypeScript, Python, JSON, shell and diff blocks support syntax colors.
+Large tables may show their Markdown source. Long or dense code may lose
+coloring. Very complex replies can fall back to plain text.
+
+Tap **复制** on a code block to copy its contents. If the message cuts off
+mid-block, **代码已截断** replaces that block's copy button. Earlier complete
+blocks remain copyable. The copy button below the conversation keeps the
+role labels, original Markdown and any truncation notice.
 
 The page refreshes about every 3 seconds, or every 10 seconds for idle and
 completed tasks. Below the output you can see the last successful read time
@@ -473,12 +479,15 @@ HTTP/Unix socket servers; no running Herdr server, browser download, or real
 push provider is required. The manifest can be validated
 with `herdr plugin link <path> --disabled` in a disposable Herdr environment.
 
-`public/marked.js` bundles the `marked@18.4.2` npm release for local and
-offline use. The UI uses its lexer and constructs DOM nodes itself. To
-update it, verify the npm tarball, copy `lib/marked.esm.js` without the
+`public/marked.js` bundles the `marked@18.4.2` npm release for offline use.
+The SHA-256 of `marked-18.4.2.tgz` is
+`87595069257039c0e0930d33d33db2a85dc94fe90035d3ee177832425b99d9df`.
+The UI uses its lexer and constructs DOM nodes itself. To update it, verify
+the npm tarball, record its digest, copy `lib/marked.esm.js` without the
 trailing source map directive, then append the package's complete `LICENSE`
-as a block comment. Bump the asset versions and service worker cache together
-and run the tests above, including the Chinese typography cases.
+as a block comment. Check the table rules used by `ReplyTokenizer` before
+upgrading. Bump the asset versions and service worker cache together and run
+the tests above, including the Chinese typography and sparse table cases.
 
 ## Configuration files
 

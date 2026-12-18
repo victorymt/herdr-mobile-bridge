@@ -1,5 +1,5 @@
-import { lexer, Tokenizer } from './marked.js?v=40';
-import { colorCode } from './code-color.js?v=40';
+import { lexer, Tokenizer } from './marked.js?v=41';
+import { colorCode } from './code-color.js?v=41';
 
 function cellCount(line, tableContent) {
   // Mask escaped pipes and paired backslashes. Only discard outer cells
@@ -59,9 +59,18 @@ class ReplyTokenizer extends Tokenizer {
   }
 }
 
-const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
+// Decode common names once, without passing message content to an HTML parser.
+// Marked already handles numeric references in prose.
+const entities = {
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0',
+  mdash: '—', ndash: '–', hellip: '…', middot: '·', bull: '•', copy: '©', reg: '®', trade: '™',
+  lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', laquo: '«', raquo: '»',
+  times: '×', divide: '÷', plusmn: '±', minus: '−', le: '≤', ge: '≥', ne: '≠', asymp: '≈',
+  larr: '←', rarr: '→', harr: '↔', uarr: '↑', darr: '↓', deg: '°',
+};
+const entityPattern = new RegExp(`&(${Object.keys(entities).join('|')});`, 'g');
 function decodeText(text) {
-  return text.replace(/&(amp|lt|gt|quot|apos|nbsp);/g, (_, name) => entities[name]);
+  return text.replace(entityPattern, (_, name) => entities[name]);
 }
 
 // Use the lexer only. Model output never becomes HTML, arbitrary attributes or
@@ -73,6 +82,36 @@ function webLink(href) {
     if (!url.username && !url.password) return url.href;
   } catch { /* malformed URL */ }
   return null;
+}
+
+// Keep source locations readable as text. A colon is only allowed in a final
+// line/column suffix, and a bare filename needs an extension.
+function filePath(destination) {
+  const path = destination.replace(/(?::\d+(?::\d+)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/, '');
+  if (!path || path !== path.trim() || path.startsWith('//') || path.endsWith('/') || /[\\:?#\u0000-\u001f\u007f]/.test(path)) return null;
+  return path.includes('/') || /\.[\w+-]+$/.test(path) ? path : null;
+}
+
+// Compare equivalent references without changing the visible path or losing
+// a label that points to a different line.
+function locationKey(text) {
+  return text.replace(/^\.\//, '').replace(/#L(\d+)C(\d+)$/, ':$1:$2').replace(/#L(\d+)$/, ':$1');
+}
+
+function showFile(label, path, destination) {
+  const text = locationKey(label.textContent);
+  const full = locationKey(destination);
+  const variants = [locationKey(path), full, full.replace(/(:\d+):\d+$/, '$1')];
+  if (variants.some((value) => value === text || value.endsWith(`/${text}`))) label.replaceChildren();
+  else if (text) label.append(' ');
+  const code = child(label, 'code', 'md-file');
+  // Prefer a break before the filename so the line number stays beside it.
+  const start = destination.lastIndexOf('/') + 1;
+  if (start) {
+    code.append(destination.slice(0, start));
+    child(code, 'wbr');
+  }
+  code.append(destination.slice(start));
 }
 
 function child(parent, tag, className) {
@@ -90,17 +129,34 @@ function region(parent, tag, label) {
   return node;
 }
 
-function codeBlock(parent, { lang, text }, onCopyCode, highlights) {
-  // Marked keeps the fence separator when the final line itself is blank.
-  // Copy the same line breaks as a block with its two fence lines removed.
-  if (lang !== undefined && text.endsWith('\n')) text = text.slice(0, -1);
+// Follow just the trailing block through quotes and lists. Marked strips
+// container prefixes from raw fences, but also accepts an unclosed fence at EOF.
+function incompleteCode(tokens) {
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const token = tokens[i];
+    if (token.type === 'space') continue;
+    if (token.type === 'list') return incompleteCode(token.items.at(-1).tokens);
+    if (token.type === 'blockquote') return incompleteCode(token.tokens);
+    if (token.type !== 'code') return null;
+    const open = /^ {0,3}(`{3,}|~{3,})/.exec(token.raw)?.[1];
+    const close = /\n {0,3}(`{3,}|~{3,})[ \t]*\n?$/.exec(token.raw)?.[1];
+    return open && close?.startsWith(open) ? null : token;
+  }
+  return null;
+}
+
+function codeBlock(parent, { lang, text }, { onCopyCode, highlights, incomplete }) {
+  // Remove just the final separator, keeping any intentional blank lines.
+  if (text.endsWith('\n')) text = text.slice(0, -1);
   const language = lang?.match(/^([a-z0-9_+#.-]{1,24})(?:\s|$)/i)?.[1].toLowerCase() || '';
   const block = child(parent, 'div', 'md-code');
   const bar = child(block, 'div', 'md-code-bar');
   child(bar, 'span').textContent = language || '代码';
   const code = child(region(block, 'pre', '代码'), 'code');
   colorCode(code, text, language, highlights);
-  if (onCopyCode && text) {
+  if (incomplete) {
+    child(bar, 'span', 'md-code-warning').textContent = '代码已截断';
+  } else if (onCopyCode && text) {
     const button = child(bar, 'button', 'text-button');
     button.type = 'button';
     button.textContent = '复制';
@@ -110,10 +166,11 @@ function codeBlock(parent, { lang, text }, onCopyCode, highlights) {
   return code.childElementCount;
 }
 
-function renderReply(article, text, onCopyCode) {
+function renderReply(article, { text, truncated }, onCopyCode) {
   // Optional color spans must never exhaust the budget for Markdown structure.
   let remaining = 2048;
   let highlights = 2048;
+  let partial;
 
   function render(parent, tokens, depth = 0) {
     if (depth > 12) throw new RangeError('Markdown depth');
@@ -137,7 +194,7 @@ function renderReply(article, text, onCopyCode) {
         case 'code':
           remaining -= 5; // Toolbar, language, button, pre and code.
           if (remaining < 0) throw new RangeError('Markdown code size');
-          highlights -= codeBlock(parent, token, onCopyCode, highlights);
+          highlights -= codeBlock(parent, token, { onCopyCode, highlights, incomplete: token === partial });
           break;
         case 'list': {
           const list = child(parent, token.ordered ? 'ol' : 'ul');
@@ -174,8 +231,15 @@ function renderReply(article, text, onCopyCode) {
           break;
         }
         case 'link': {
-          const href = webLink(decodeText(token.href));
-          const label = child(parent, href ? 'a' : 'span');
+          // An autolink inside a label must not introduce another destination.
+          if (parent.closest('.md-link')) {
+            render(parent, token.tokens, depth + 1);
+            break;
+          }
+          const destination = decodeText(token.href);
+          const href = webLink(destination);
+          const path = href ? null : filePath(destination);
+          const label = child(parent, href ? 'a' : 'span', 'md-link');
           if (href) {
             label.href = href;
             label.target = '_blank';
@@ -183,7 +247,8 @@ function renderReply(article, text, onCopyCode) {
             if (token.title) label.title = decodeText(token.title);
           }
           if (token.tokens.length) render(label, token.tokens, depth + 1);
-          else label.textContent = decodeText(token.href);
+          else if (!path) label.textContent = href ? destination : '[链接]';
+          if (path) showFile(label, path, destination);
           break;
         }
         case 'image': parent.append(token.text ? `[图片：${token.text}]` : '[图片]'); break;
@@ -198,7 +263,9 @@ function renderReply(article, text, onCopyCode) {
   }
 
   try {
-    render(article, lexer(text, { gfm: true, tokenizer: new ReplyTokenizer() }));
+    const tokens = lexer(text, { gfm: true, tokenizer: new ReplyTokenizer() });
+    if (truncated) partial = incompleteCode(tokens);
+    render(article, tokens);
     if (!article.hasChildNodes()) child(article, 'p').textContent = text;
   } catch {
     // A malformed or unusually large reply must not break the other turns.
@@ -209,14 +276,15 @@ function renderReply(article, text, onCopyCode) {
 
 export function renderConversation(container, conversation, onCopyCode) {
   const fragment = container.ownerDocument.createDocumentFragment();
-  for (const { role, text, truncated } of conversation.messages) {
+  for (const message of conversation.messages) {
+    const { role, text, truncated } = message;
     if (role !== 'user' && role !== 'assistant') continue;
     if (typeof text !== 'string' || !text.trim()) continue;
     const article = child(fragment, 'article');
     article.dataset.role = role;
     article.setAttribute('aria-label', role === 'user' ? '你' : 'Codex');
     if (role === 'user') article.textContent = text;
-    else renderReply(article, text, onCopyCode);
+    else renderReply(article, message, onCopyCode);
     if (truncated) child(article, 'small').textContent = '消息已截断';
   }
   container.replaceChildren(fragment);

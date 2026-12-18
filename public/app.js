@@ -1,7 +1,7 @@
 import { parseDeepLink } from './deep-link.js';
-import { ansiToText, renderAnsi } from './ansi.js?v=40';
-import { renderConversation } from './conversation.js?v=40';
-import { setupDrawerSwipe, setupPanels, setupTheme, setupViewport } from './shell.js?v=40';
+import { ansiToText, renderAnsi } from './ansi.js?v=41';
+import { renderConversation } from './conversation.js?v=41';
+import { setupDrawerSwipe, setupPanels, setupTheme, setupViewport } from './shell.js?v=41';
 
 const $ = (id) => document.getElementById(id);
 const OUTPUT_VIEW_KEY = 'herdr-mobile-bridge:output-view';
@@ -728,15 +728,16 @@ function renderOutput(target = selectedTask()) {
     if (text) announce(`已加载 ${model.outputPlain.split('\n').length} 行输出`);
   }
   const signature = conversation ? JSON.stringify(conversation.messages) : '';
-  if (renderedMessages !== signature) {
+  const messagesChanged = renderedMessages !== signature;
+  if (messagesChanged) {
     renderedMessages = signature;
     if (conversation) {
       renderConversation(messages, conversation, copyOutput);
-      updateScrollGestures();
       announce(`已加载 ${conversation.messages.length} 条 Codex 消息`);
     } else messages.replaceChildren();
   }
   renderOutputControls(target);
+  if (messagesChanged && conversation) updateScrollGestures();
   if (!model.outputPaused) scrollToLatest();
 }
 
@@ -1784,7 +1785,7 @@ async function copyOutput(code = null) {
   const generation = model.sessionGeneration;
   const text = code ? code.textContent : model.outputPlain;
   const current = () => generation === model.sessionGeneration && target === model.outputTarget
-    && target === taskTarget(selectedTask()) && (code ? $('conversation-messages').contains(code) : text === model.outputPlain);
+    && target === taskTarget(selectedTask()) && (code ? $('conversation-messages')?.contains(code) : text === model.outputPlain);
   if (!current()) return;
   if (!text) { showToast('当前没有可复制的输出'); return; }
   const success = code ? '代码已复制' : '输出已复制';

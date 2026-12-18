@@ -119,8 +119,13 @@
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
+#conversation-messages code.md-file {
+  box-decoration-break: slice;
+  -webkit-box-decoration-break: slice;
+}
 .md-code-bar { display: flex; align-items: center; justify-content: space-between; min-height: 36px; padding-inline: 14px 6px; color: var(--muted); font-size: 13px; }
 .md-code-bar span { font-weight: 600; }
+.md-code-warning { color: var(--warning); margin-inline: 8px; white-space: nowrap; }
 .md-code-bar button { color: var(--link); min-width: 48px; }
 .md-code pre { padding: 0 14px 13px; white-space: pre; tab-size: 4; border-radius: 0 0 14px 14px; }
 .md-code pre:focus-visible { outline-offset: -2px; }

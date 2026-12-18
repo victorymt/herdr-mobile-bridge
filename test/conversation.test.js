@@ -147,8 +147,66 @@ test('only explicit web links are navigable and Markdown images never load', (t)
     assert.ok(link.relList.contains('noopener') && link.relList.contains('noreferrer'));
   }
   assert.equal(container.querySelector('img, [src], [onload], script'), null);
-  assert.match(container.textContent, /相对 本地 文件 应用\n协议 账户 脚本\n数据 \[图片：图表\] \[图片\]/);
+  assert.match(container.textContent, /相对 \.\.\/report 本地 \/tmp\/app\.js 文件 应用\n协议 账户 脚本\n数据 \[图片：图表\] \[图片\]/);
   assert.ok(container.textContent.endsWith('a & b <img> &lt;img&gt;'));
+});
+
+test('local file references retain distinct paths and line numbers without repeating filenames', (t) => {
+  const text = [
+    '查看 [app.js](/project/public/app.js:23) 和 [`app.js`](/project/public/app.js:617)。',
+    '[查看此处](./public/app.js#L1770) [src/lib.js](src/lib.js#L2-L4)',
+    '[README.md](README.md) [配置](<../配置 文件.toml:5:8>) [](/project/test.js:45)',
+  ].join('\n');
+  const container = render(t, { role: 'assistant', text });
+  assert.equal(container.textContent, [
+    '查看 /project/public/app.js:23 和 /project/public/app.js:617。',
+    '查看此处 ./public/app.js#L1770 src/lib.js#L2-L4',
+    'README.md 配置 ../配置 文件.toml:5:8 /project/test.js:45',
+  ].join('\n'));
+  assert.equal(container.querySelectorAll('code').length, 7);
+  assert.equal(container.querySelector('code.md-file wbr').nextSibling.textContent, 'app.js:23');
+  assert.equal(container.querySelector('a, [href], [src], button'), null);
+});
+
+test('equivalent local labels collapse while different line numbers and descriptive labels remain', (t) => {
+  const text = [
+    '[./src/main.js](/tmp/src/main.js:1) [main.js:5](/root/main.js#L5) [main.js:5](/root/main.js:5:7)',
+    '[main.js:4](/root/main.js:5:7) [<https://example.org>](/tmp/a.js:2)',
+    '[**<https://example.org>**](https://example.net/)',
+  ].join('\n');
+  const container = render(t, { role: 'assistant', text });
+  assert.equal(container.textContent, [
+    '/tmp/src/main.js:1 /root/main.js#L5 /root/main.js:5:7',
+    'main.js:4 /root/main.js:5:7 https://example.org /tmp/a.js:2',
+    'https://example.org',
+  ].join('\n'));
+  assert.deepEqual([...container.querySelectorAll('a')].map((node) => node.href), ['https://example.net/']);
+});
+
+test('unsupported destinations stay hidden even with an empty or formatted label', (t) => {
+  const text = [
+    '[**仅标签**](//example.org/secret.js) [报告](https://user:secret@example.org/file.js)',
+    '[](javascript:secret) [](data:text/plain,secret.js) [](vscode://file/secret.js) [](file:///secret.js)',
+    '[脚本](javascript:123) [接口](/api/output?key=secret) [](https://user:secret@example.org/) [](< //example.org/secret.js>)',
+  ].join('\n');
+  const container = render(t, { role: 'assistant', text });
+  assert.equal(container.querySelector('strong').textContent, '仅标签');
+  assert.equal(container.querySelector('a, code, [href], [src], button'), null);
+  assert.doesNotMatch(container.innerHTML, /secret|javascript:|data:|vscode:|file:|example\.org/);
+});
+
+test('common named entities decode once in prose while prompts and code remain literal', (t) => {
+  const source = '&mdash; &hellip; &copy; &times; &nbsp; &amp;copy; &#8212; &#38;copy; &unknown; &constructor;';
+  const container = render(t,
+    { role: 'user', text: source },
+    { role: 'assistant', text: `${source}\n\n\`${source}\`\n\n\`\`\`\n${source}\n\`\`\`\n\n&lt;img src=x&gt;` },
+  );
+  const [user, reply] = container.children;
+  assert.equal(user.textContent, source);
+  assert.equal(reply.querySelector('p').textContent, '— … © × \u00a0 &copy; — &copy; &unknown; &constructor;');
+  assert.deepEqual([...reply.querySelectorAll('code')].map((node) => node.textContent), [source, source]);
+  assert.equal(reply.lastChild.textContent, '<img src=x>');
+  assert.equal(container.querySelector('img, [src]'), null);
 });
 
 test('native messages never interpret embedded HTML or fence metadata as markup', (t) => {
@@ -217,6 +275,38 @@ test('partially received fenced code stays readable and truncation is separate f
   assert.equal(container.querySelector('pre').textContent, 'const n = 1;\n  next()');
   assert.equal(container.querySelector('small').textContent, '消息已截断');
   assert.equal(container.querySelector('strong').textContent, '独立消息');
+});
+
+test('only a code block at the clipped end of a reply loses one-tap copy', (t) => {
+  const container = render(t);
+  const nested = ['```js', 'x', '```', '', '- > ~~~~md', '  > ~~~', '  > ```'].join('\r\n');
+  const copied = [];
+  renderConversation(container, { messages: [
+    { role: 'assistant', text: nested, truncated: true },
+    { role: 'assistant', text: `${nested}\r\n  > ~~~~~ \t\r\n`, truncated: true },
+    { role: 'assistant', text: '   ```sh\necho "ok"\n   ````\n\n正文…', truncated: true },
+    { role: 'assistant', text: '> ```sh\n> echo "one"\n\n说明', truncated: true },
+    { role: 'assistant', text: '    echo "par', truncated: true },
+    { role: 'assistant', text: '```sh\necho "partial"' },
+  ] }, (code) => copied.push(code.textContent));
+  const articles = [...container.children];
+  const buttons = (article) => [...article.querySelectorAll('.md-code button')];
+  assert.deepEqual(articles.map((article) => buttons(article).length), [1, 2, 1, 1, 0, 1]);
+  assert.deepEqual(articles.map((article) => article.textContent.includes('代码已截断')), [true, false, false, false, true, false]);
+  assert.equal(articles[0].querySelector('blockquote pre').textContent, '~~~\n```');
+  assert.equal(articles[4].querySelector('pre').textContent, 'echo "par');
+  for (const button of articles.flatMap(buttons)) button.click();
+  assert.deepEqual(copied, ['x', 'x', '~~~\n```', 'echo "ok"', 'echo "one"', 'echo "partial"']);
+});
+
+test('copied indented and fenced code omit one final separator and keep deliberate blank lines', (t) => {
+  const container = render(t);
+  const copied = [];
+  const samples = ['    echo 1\n', '```sh\necho 1\n```', '~~~sh\necho 1\n\n~~~', '    echo 1\n\n    echo 2\r\n'];
+  renderConversation(container, { messages: samples.map((text) => ({ role: 'assistant', text })) },
+    (code) => copied.push(code.textContent));
+  for (const button of container.querySelectorAll('.md-code button')) button.click();
+  assert.deepEqual(copied, ['echo 1', 'echo 1', 'echo 1\n', 'echo 1\n\necho 2']);
 });
 
 test('structured rendering falls back per reply for deeply nested, dense or definition-only input', (t) => {

@@ -720,6 +720,27 @@ test('Markdown touch actions track available width after rendering, rotation and
   assert.deepEqual(fits(), [true, false]);
 });
 
+test('the progress indicator is visible before a new code block is measured for swipes', async (t) => {
+  const ui = await codexPage(t);
+  const progress = ui.$('conversation-progress');
+  const idle = ui.hold(codexPath);
+  ui.fire(3000);
+  idle.respond(codexOutput('空闲', 'idle'));
+  await tick();
+  assert.equal(progress.hidden, true);
+  // A non-overlay scrollbar can take up some width when progress reappears.
+  Object.defineProperties(ui.window.HTMLPreElement.prototype, {
+    clientWidth: { get: () => progress.hidden ? 352 : 342 },
+    scrollWidth: { get: () => 347 },
+  });
+  const active = ui.hold(codexPath);
+  ui.fire(10000);
+  active.respond(codexOutput('```sh\necho "重新运行"\n```'));
+  await tick();
+  assert.equal(progress.hidden, false);
+  assert.equal(ui.$('conversation-messages').querySelector('pre').classList.contains('md-fits'), false);
+});
+
 test('copying a highlighted block and copying the full Markdown transcript are independent', async (t) => {
   const copied = [];
   const ui = await codexPage(t, { beforeBoot(window) {
@@ -790,6 +811,49 @@ test('the legacy copy path works on HTTP and discards a pending copy when its co
   await tick();
   current.click();
   assert.equal(attempts, 1);
+});
+
+test('a clipped command is labelled beside its language and remains in the raw transcript only for copying', async (t) => {
+  const copied = [];
+  const ui = await codexPage(t, { beforeBoot(window) {
+    window.navigator.clipboard = { writeText: async (text) => { copied.push(text); } };
+  } });
+  const markdown = ['```sh', 'echo "完成"', '```', '', '[app.js](/project/app.js:23)', '', '```sh', 'echo "测试命令'].join('\n');
+  const output = ui.hold(codexPath);
+  ui.fire(3000);
+  output.respond(codexOutput(markdown));
+  await tick();
+  const messages = ui.$('conversation-messages');
+  const [complete, partial] = messages.querySelectorAll('.md-code');
+  assert.equal(partial.querySelector('button'), null);
+  assert.match(partial.querySelector('.md-code-bar').textContent, /代码已截断/);
+  assert.equal(partial.querySelector('code').textContent, 'echo "测试命令');
+  assert.equal(messages.querySelector('small').textContent, '消息已截断');
+  complete.querySelector('button').click();
+  await tick();
+  ui.click('copy-output');
+  await tick();
+  assert.deepEqual(copied, ['echo "完成"', `你\n先检查\n\nCodex\n${markdown}\n（消息已截断）`]);
+});
+
+test('a pending code copy stops quietly when the entire message container is removed', async (t) => {
+  let finish;
+  let fallback = false;
+  const ui = await codexPage(t, { beforeBoot(window) {
+    window.navigator.clipboard = { writeText: () => new Promise((resolve) => { finish = resolve; }) };
+    window.document.execCommand = () => { fallback = true; };
+  } });
+  const output = ui.hold(codexPath);
+  ui.fire(3000);
+  output.respond(codexOutput('```sh\necho "测试"\n```'));
+  await tick();
+  const messages = ui.$('conversation-messages');
+  messages.querySelector('.md-code button').click();
+  messages.remove();
+  finish();
+  await tick();
+  assert.equal(fallback, false);
+  assert.notEqual(ui.$('output-status-announcer').textContent, '代码已复制');
 });
 
 test('raw mode survives reload, isolates late auto responses and accepts a terminal fallback in auto mode', async (t) => {
