@@ -3,14 +3,15 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { JSDOM, VirtualConsole } from 'jsdom';
 
-const [html, app, ansi, deepLink, shell] = await Promise.all(
-  ['index.html', 'app.js', 'ansi.js', 'deep-link.js', 'shell.js'].map((name) => readFile(new URL(`../public/${name}`, import.meta.url), 'utf8')),
+const [html, app, ansi, deepLink, shell, conversation] = await Promise.all(
+  ['index.html', 'app.js', 'ansi.js', 'deep-link.js', 'shell.js', 'conversation.js'].map((name) => readFile(new URL(`../public/${name}`, import.meta.url), 'utf8')),
 );
 // jsdom does not load ES modules. Keep each dependency in its own scope and
 // run the complete production entrypoint, including boot and DOM listeners.
 const script = `
 const { parseDeepLink } = (() => { ${deepLink.replace(/^export /gm, '')}; return { parseDeepLink }; })();
 const { ansiToText, renderAnsi } = (() => { ${ansi.replace(/^export /gm, '')}; return { ansiToText, renderAnsi }; })();
+const { renderConversation } = (() => { ${conversation.replace(/^export /gm, '')}; return { renderConversation }; })();
 ${shell.replace(/^export /gm, '')}
 ${app.replace(/^import .*;\n/gm, '')}
 `;
@@ -620,6 +621,395 @@ function timedPage(t, options = {}) {
     },
   };
 }
+
+const codexPath = '/api/panes/pane-a/output';
+const outputViewKey = 'herdr-mobile-bridge:output-view';
+
+function codexState(key = 'thread-a', status = 'working') {
+  const snapshot = state();
+  Object.assign(snapshot.panes[0], { agent: 'codex', conversation_key: key, agent_status: status });
+  return snapshot;
+}
+
+function codexOutput(text = '**完成** `check`', status = 'active') {
+  return { pane_id: 'pane-a', conversation: { status, messages: [
+    { role: 'user', text: '先检查' }, { role: 'assistant', text, truncated: true },
+  ] } };
+}
+
+async function codexPage(t, options = {}) {
+  const snapshot = codexState();
+  const ui = timedPage(t, { initialState: snapshot, bootPending: true, ...options });
+  const output = ui.hold(codexPath);
+  ui.boot.respond(snapshot);
+  await output.waitForRequest();
+  assert.equal(output.request.options.headers['X-Conversation-Key'], 'thread-a');
+  assert.equal(output.request.url.searchParams.get('view'), 'auto');
+  assert.ok(!output.request.url.href.includes('thread-a'));
+  output.respond(codexOutput());
+  await tick();
+  return ui;
+}
+
+test('Codex messages preserve formatting, selection and clipboard text without caching keys or messages', async (t) => {
+  let copied;
+  const ui = await codexPage(t, { beforeBoot(window) {
+    window.navigator.clipboard = { writeText: async (text) => { copied = text; } };
+  } });
+  const messages = ui.$('conversation-messages');
+  const article = messages.lastElementChild;
+  assert.equal(messages.hidden, false);
+  assert.equal(ui.$('output-console').hidden, true);
+  assert.equal(ui.$('conversation-progress').hidden, false);
+  assert.match(ui.$('output-status').textContent, /Codex 消息/);
+  assert.equal(article.querySelector('strong').textContent, '完成');
+  ui.click('copy-output');
+  await tick();
+  assert.equal(copied, '你\n先检查\n\nCodex\n**完成** `check`\n（消息已截断）');
+  const next = ui.hold(codexPath);
+  ui.fire(3000);
+  next.respond(codexOutput(undefined, 'idle'));
+  await tick();
+  assert.equal(messages.lastElementChild, article, 'unchanged messages must keep their DOM nodes');
+  assert.equal(ui.$('conversation-progress').hidden, true);
+  assert.equal(ui.hasDelay(10000), true);
+  assert.doesNotMatch(JSON.stringify(ui.window.localStorage), /conversation_key|thread-a|先检查|完成/);
+  const late = ui.hold(codexPath);
+  ui.fire(10000);
+  ui.click('logout-button');
+  late.respond(codexOutput('迟到的回复'));
+  await tick();
+  assert.equal(messages.childNodes.length, 0);
+  assert.equal(ui.$('copy-output').disabled, true);
+  assert.equal(ui.cache(), undefined);
+});
+
+test('raw mode survives reload, isolates late auto responses and accepts a terminal fallback in auto mode', async (t) => {
+  const ui = await codexPage(t);
+  ui.type('input-text', '草稿');
+  const late = ui.hold(codexPath);
+  ui.fire(3000);
+  const choose = (mode) => {
+    ui.click('output-tools-toggle');
+    ui.window.document.querySelector(`[data-output-view="${mode}"]`).click();
+    assert.equal(ui.$('options-panel').open, false);
+  };
+  choose('terminal');
+  await tick();
+  assert.equal(ui.window.localStorage.getItem(outputViewKey), 'terminal');
+  assert.equal(late.request.options.signal.aborted, true);
+  late.respond(codexOutput('旧消息'));
+  await tick();
+  assert.equal(ui.$('conversation-messages').textContent, '');
+  assert.equal(ui.$('output-console').textContent, 'Output for Pane A');
+  const saved = timedPage(t, { initialState: codexState(), beforeBoot(window) {
+    window.localStorage.setItem(outputViewKey, 'terminal');
+  } });
+  await tick();
+  const raw = saved.requests.find(({ path }) => path === codexPath);
+  assert.equal(raw.url.searchParams.has('view'), false);
+  assert.equal(raw.options.headers['X-Conversation-Key'], 'thread-a');
+  const fallback = ui.hold(codexPath);
+  choose('auto');
+  assert.equal(fallback.request.url.searchParams.get('view'), 'auto');
+  fallback.respond({ output: '\x1b[32m请确认\x1b[0m' });
+  await tick();
+  assert.match(ui.$('output-status').textContent, /终端/);
+  assert.equal(ui.$('output-console').textContent, '请确认');
+  assert.equal(ui.$('conversation-messages').hidden, true);
+  assert.equal(ui.$('input-text').value, '草稿');
+});
+
+test('the keypad waits for the actual terminal, preserves the draft, and restores auto when closed', async (t) => {
+  const ui = await codexPage(t);
+  const enter = ui.$('terminal-keys').querySelector('[data-input-key="enter"]');
+  ui.type('input-text', '不要附带');
+  const raw = ui.hold(codexPath);
+  ui.click('input-tools-toggle');
+  assert.equal(raw.request.url.searchParams.has('view'), false);
+  assert.equal(enter.disabled, true);
+  assert.equal(ui.$('input-text-button').disabled, true);
+  enter.dispatchEvent(new ui.window.Event('click'));
+  raw.respond({}, 503);
+  await tick();
+  assert.equal(enter.disabled, true);
+  assert.equal(ui.$('conversation-messages').textContent, '');
+  assert.ok(!ui.requests.some(({ path }) => path.includes('/control/')));
+  ui.click('output-refresh');
+  await tick();
+  assert.equal(enter.disabled, false);
+  enter.click();
+  await tick();
+  const control = ui.requests.find(({ path }) => path === '/api/control/input');
+  assert.deepEqual(JSON.parse(control.options.body), { pane_id: 'pane-a', conversation_key: 'thread-a', keys: ['enter'], text: '' });
+  const resumed = ui.hold(codexPath);
+  ui.click('input-tools-toggle');
+  assert.equal(resumed.request.url.searchParams.get('view'), 'auto');
+  resumed.respond(codexOutput());
+  await tick();
+  assert.equal(ui.$('conversation-messages').hidden, false);
+  assert.equal(ui.$('input-text').value, '不要附带');
+  assert.equal(ui.window.localStorage.getItem(outputViewKey), null);
+});
+
+test('opening keys after clearing a preview reads the terminal once without silently resuming polling', async (t) => {
+  const ui = await codexPage(t);
+  ui.click('output-tools-toggle');
+  ui.click('clear-output');
+  const raw = ui.hold(codexPath);
+  ui.click('input-tools-toggle');
+  assert.equal(raw.request.url.searchParams.has('view'), false);
+  assert.equal(ui.$('terminal-keys').querySelector('[data-input-key="enter"]').disabled, true);
+  raw.respond({ text: '确认操作' });
+  await tick();
+  ui.click('output-tools-toggle');
+  await tick();
+  assert.equal(ui.$('output-console').textContent, '确认操作');
+  assert.equal(ui.$('output-jump-latest').hidden, false);
+  assert.equal(ui.hasDelay(3000), false);
+  assert.equal(ui.requests.filter(({ path }) => path === codexPath).length, 2);
+});
+
+for (const key of ['thread-a', null]) {
+  test(`a ${key ? 'marked' : 'plain'} Codex terminal cannot accept keys on stale output during reconnect or retry`, async (t) => {
+    const ui = timedPage(t, { initialState: codexState(key) });
+    await tick();
+    ui.click('input-tools-toggle');
+    const enter = ui.$('terminal-keys').querySelector('[data-input-key="enter"]');
+    assert.equal(enter.disabled, false);
+    ui.connectivity(false);
+    const reconnect = ui.hold(codexPath);
+    ui.connectivity(true);
+    await reconnect.waitForRequest();
+    assert.equal(ui.$('output-console').textContent, 'Output for Pane A');
+    assert.equal(enter.disabled, true);
+    reconnect.respond({}, 503);
+    await tick();
+    assert.equal(enter.disabled, true);
+    const fresh = ui.hold(codexPath);
+    ui.click('output-refresh');
+    assert.equal(enter.disabled, true);
+    enter.dispatchEvent(new ui.window.Event('click'));
+    assert.equal(ui.requests.some(({ path }) => path.includes('/control/')), false);
+    fresh.respond({ text: '新终端' });
+    await tick();
+    assert.equal(ui.$('output-console').textContent, '新终端');
+    assert.equal(enter.disabled, false);
+  });
+}
+
+test('blocked status wins over an in-flight transcript and silent unblocking resumes native reads', async (t) => {
+  let now = Date.now();
+  const ui = await codexPage(t, { beforeBoot(window) { window.Date.now = () => now; } });
+  const late = ui.hold(codexPath);
+  ui.fire(3000);
+  ui.setState(codexState('thread-a', 'blocked'));
+  const terminal = ui.hold(codexPath);
+  ui.click('refresh-button');
+  await terminal.waitForRequest();
+  assert.equal(terminal.request.url.searchParams.has('view'), false);
+  assert.equal(late.request.options.signal.aborted, true);
+  terminal.respond({ text: '请按回车' });
+  late.respond(codexOutput('不该覆盖选项'));
+  await tick();
+  assert.equal(ui.$('output-console').textContent, '请按回车');
+  assert.equal(ui.$('conversation-messages').hidden, true);
+  assert.equal(ui.$('attention-note').hidden, false);
+  now += 16_000;
+  ui.setState(codexState());
+  ui.fire(3000);
+  await tick();
+  const resumed = ui.hold(codexPath);
+  ui.fire(280);
+  await resumed.waitForRequest();
+  assert.equal(resumed.request.url.searchParams.get('view'), 'auto');
+  resumed.respond(codexOutput('已继续'));
+  await tick();
+  assert.match(ui.$('conversation-messages').textContent, /已继续/);
+  assert.equal(ui.$('attention-note').hidden, true);
+});
+
+test('a different Codex thread in the same pane isolates drafts, late replies and clipboard fallback', async (t) => {
+  let deny;
+  let copied = false;
+  const ui = await codexPage(t, { beforeBoot(window) {
+    window.navigator.clipboard = { writeText: () => new Promise((resolve, reject) => { deny = reject; }) };
+    window.document.execCommand = () => { copied = true; return true; };
+  } });
+  ui.type('input-text', '给原对话');
+  ui.click('copy-output');
+  const late = ui.hold(codexPath);
+  ui.fire(3000);
+  ui.click('new-task-toggle');
+  ui.type('prompt-text', '留在原对话的新任务');
+  const next = ui.hold(codexPath);
+  ui.setState(codexState('thread-b'));
+  ui.click('refresh-button');
+  await next.waitForRequest();
+  assert.equal(next.request.options.headers['X-Conversation-Key'], 'thread-b');
+  assert.equal(ui.$('new-task').open, false);
+  assert.equal(ui.$('prompt-text').value, '');
+  assert.equal(ui.$('input-text').value, '');
+  assert.equal(ui.$('draft-notice').hidden, true);
+  assert.equal(ui.$('copy-output').disabled, true);
+  assert.equal(ui.$('conversation-messages').textContent, '');
+  ui.type('input-text', '给新对话');
+  next.respond(codexOutput('新回复'));
+  await tick();
+  late.respond(codexOutput('旧回复'));
+  deny(new Error('denied'));
+  await tick();
+  assert.equal(copied, false);
+  assert.match(ui.$('conversation-messages').textContent, /新回复/);
+  assert.doesNotMatch(ui.$('conversation-messages').textContent, /旧回复/);
+  ui.setState(codexState());
+  ui.click('refresh-button');
+  await tick();
+  assert.equal(ui.$('input-text').value, '给原对话');
+  assert.equal(ui.$('prompt-text').value, '留在原对话的新任务');
+  assert.doesNotMatch(JSON.stringify(ui.window.localStorage), /thread-|给原对话|给新对话/);
+});
+
+for (const field of ['input', 'prompt']) {
+  test(`a stale ${field} reports the failed send and waits for a new conversation before accepting input`, async (t) => {
+    const ui = await codexPage(t);
+    if (field === 'prompt') ui.click('new-task-toggle');
+    ui.type(`${field}-text`, '仅发到 A');
+    const send = ui.hold(`/api/control/${field}`);
+    const snapshot = ui.hold('/api/state');
+    ui.submit(`${field}-form`);
+    assert.equal(JSON.parse(send.request.options.body).conversation_key, 'thread-a');
+    send.respond({ error: { code: 'conversation_changed' } }, 409);
+    await snapshot.waitForRequest();
+    assert.equal(ui.$('conversation-messages').textContent, '');
+    assert.equal(ui.$('copy-output').disabled, true);
+    assert.equal(ui.$('new-task').open, false);
+    assert.equal(ui.$('reply-button').disabled, true);
+    assert.equal(ui.$('prompt-button').disabled, true);
+    ui.submit(`${field}-form`);
+    snapshot.respond(codexState('thread-b'));
+    await tick();
+    assert.equal(ui.$('toast').hidden, false);
+    assert.equal(ui.$('toast').closest('dialog'), null);
+    assert.match(ui.$('toast').textContent, /未发送/);
+    assert.equal(ui.$(`${field}-text`).value, '');
+    assert.equal(ui.requests.filter(({ path }) => path.includes('/control/')).length, 1);
+    ui.setState(codexState());
+    ui.click('refresh-button');
+    await tick();
+    assert.equal(ui.$(`${field}-text`).value, '仅发到 A');
+  });
+}
+
+test('a conflicting read with an unchanged state blocks sending until a fresh read succeeds', async (t) => {
+  const ui = await codexPage(t);
+  ui.type('input-text', '先核对');
+  const stale = ui.hold(codexPath);
+  const snapshot = ui.hold('/api/state');
+  ui.fire(3000);
+  stale.respond({ error: { code: 'conversation_changed' } }, 409);
+  await snapshot.waitForRequest();
+  snapshot.respond(codexState());
+  await tick();
+  assert.equal(ui.$('reply-button').disabled, true);
+  assert.equal(ui.$('conversation-messages').textContent, '');
+  assert.equal(ui.hasDelay(1500), true);
+  ui.submit('input-form');
+  assert.equal(ui.requests.some(({ path }) => path.includes('/control/')), false);
+  const fresh = ui.hold(codexPath);
+  ui.fire(1500);
+  fresh.respond(codexOutput('新数据'));
+  await tick();
+  assert.equal(ui.$('reply-button').disabled, false);
+  assert.equal(ui.$('input-text').value, '先核对');
+  assert.match(ui.$('conversation-messages').textContent, /新数据/);
+});
+
+test('an unmarked Codex pane sends an explicit null guard and only recovers drafts by choice', async (t) => {
+  const ui = timedPage(t, { initialState: codexState(null) });
+  await tick();
+  const output = ui.requests.find(({ path }) => path === codexPath);
+  assert.equal(output.options.headers['X-Conversation-Key'], undefined);
+  assert.equal(output.url.searchParams.has('view'), false);
+  ui.type('input-text', '原终端草稿');
+  const send = ui.hold('/api/control/input');
+  const snapshot = ui.hold('/api/state');
+  ui.click('reply-button');
+  assert.equal(JSON.parse(send.request.options.body).conversation_key, null);
+  send.respond({ error: { code: 'conversation_changed' } }, 409);
+  await snapshot.waitForRequest();
+  snapshot.respond(codexState());
+  await tick();
+  assert.equal(ui.$('input-text').value, '');
+  assert.equal(ui.$('draft-notice').hidden, false);
+  ui.type('input-text', '新草稿');
+  ui.click('recover-draft');
+  assert.equal(ui.$('input-text').value, '新草稿');
+  ui.type('input-text', '');
+  ui.click('recover-draft');
+  assert.equal(ui.$('input-text').value, '原终端草稿');
+  assert.equal(ui.$('draft-notice').hidden, true);
+  assert.equal(ui.requests.filter(({ path }) => path.includes('/control/')).length, 1);
+});
+
+test('cached drafts require confirmation when an identified thread appears and never move to another pane', async (t) => {
+  const cached = codexState();
+  delete cached.panes[0].conversation_key;
+  const ui = timedPage(t, {
+    initialOnline: false, initialState: codexState(), sessionMarker: true,
+    cacheRecord: { saved_at: new Date().toISOString(), data: cached },
+  });
+  await tick();
+  ui.type('input-text', '离线回复');
+  ui.type('prompt-text', '离线新任务');
+  ui.connectivity(true);
+  await tick();
+  assert.equal(ui.$('input-text').value, '');
+  assert.equal(ui.$('prompt-text').value, '');
+  assert.equal(ui.$('reply-button').disabled, true);
+  assert.equal(ui.$('draft-notice').hidden, false);
+  ui.selectPane('pane-b');
+  assert.equal(ui.$('draft-notice').hidden, true);
+  ui.selectPane('pane-a');
+  let preview;
+  ui.window.confirm = (message) => { preview = message; return false; };
+  ui.click('recover-draft');
+  assert.match(preview, /Pane A/);
+  assert.match(preview, /离线回复/);
+  assert.match(preview, /离线新任务/);
+  assert.equal(ui.$('input-text').value, '');
+  ui.window.confirm = () => true;
+  ui.click('recover-draft');
+  assert.equal(ui.$('input-text').value, '离线回复');
+  assert.equal(ui.$('prompt-text').value, '离线新任务');
+  assert.equal(ui.$('draft-notice').hidden, true);
+  assert.equal(ui.requests.some(({ options }) => options.method === 'POST'), false);
+  assert.doesNotMatch(JSON.stringify(ui.window.localStorage), /离线回复|离线新任务|thread-a/);
+});
+
+test('a cached Codex draft stays out of a replacement shell with the same pane ID', async (t) => {
+  const cached = state();
+  cached.panes[0].agent = 'codex';
+  const ui = timedPage(t, {
+    initialOnline: false, initialState: state(), sessionMarker: true,
+    cacheRecord: { saved_at: new Date().toISOString(), data: cached },
+  });
+  await tick();
+  ui.type('input-text', '离线时写给 Codex');
+  ui.connectivity(true);
+  await tick();
+  assert.equal(ui.$('input-text').value, '');
+  assert.equal(ui.$('reply-button').disabled, true);
+  assert.equal(ui.$('draft-notice').hidden, false);
+  ui.submit('input-form');
+  assert.equal(ui.requests.some(({ path }) => path.includes('/control/')), false);
+  ui.click('logout-button');
+  await tick();
+  assert.equal(ui.$('draft-notice').hidden, true);
+  ui.login();
+  await tick();
+  assert.equal(ui.$('draft-notice').hidden, true);
+});
 
 test('output follows a running task without events, preserves text during slow reads and backs off on failure', async (t) => {
   const ui = timedPage(t);

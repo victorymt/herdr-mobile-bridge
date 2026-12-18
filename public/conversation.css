@@ -1,0 +1,32 @@
+#conversation-messages { line-height: 1.65; overflow-wrap: anywhere; }
+#conversation-progress { color: var(--muted); margin: 18px 0 0; font-size: 14px; }
+#output-view-hint { margin-block: 0 12px; }
+#conversation-messages article + article { margin-top: 20px; }
+#conversation-messages [data-role="assistant"] + [data-role="assistant"] { margin-top: 12px; }
+#conversation-messages [data-role="user"] {
+  width: fit-content;
+  max-width: min(90%, 38rem);
+  margin-inline-start: auto;
+  padding: 9px 15px;
+  border-radius: 20px 20px 6px 20px;
+  background: var(--glass);
+  white-space: pre-wrap;
+}
+#conversation-messages p { margin: 0; white-space: pre-wrap; }
+#conversation-messages pre {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--glass-edge);
+  border-radius: 14px;
+  background: var(--glass);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  tab-size: 4;
+  font: inherit;
+  white-space: pre;
+}
+#conversation-messages :is(p, pre) + :is(p, pre) { margin-top: 12px; }
+#conversation-messages code { font: 0.9em/1.55 ui-monospace, "SFMono-Regular", Consolas, "Noto Sans Mono CJK SC", monospace; }
+#conversation-messages p code { background: var(--hover); padding: 2px 4px; border-radius: 5px; }
+#conversation-messages small { display: block; color: var(--muted); margin-top: 5px; font-size: 13px; }

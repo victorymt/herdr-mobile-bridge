@@ -3,9 +3,10 @@
 [English](README.md) · [简体中文](README.zh-CN.md)
 
 `Herdr Mobile Bridge` is a Linux-only Herdr plugin. Sign in on your phone to
-read recent terminal output, reply to an agent, send a new task, or change
-which workspace or pane the computer displays. The plugin listens for agent
-status changes and sends Web Push notifications without terminal output.
+read Codex conversations or terminal output, reply to an agent, send a new
+task, or change which workspace or pane the computer displays. The plugin
+listens for agent status changes and sends Web Push notifications without
+conversation content or terminal output.
 
 The plugin is ordinary executable code. It runs as your user, but its bridge
 client exposes only the explicitly allowlisted Herdr methods described below;
@@ -276,8 +277,10 @@ then the first task in the list.
   Blank replies are disabled.
 - **Send terminal keys** from **＋** beside the reply box. Enter, arrows,
   Esc, Tab, Backspace, and `Ctrl+C` leave the draft untouched. The browser
-  asks for confirmation before sending `Ctrl+C`. Tap **仅输入文字** to send
-  the draft without pressing Enter.
+  asks for confirmation before sending `Ctrl+C`. In the native message view,
+  opening the keypad loads the terminal before enabling keys. Close it to
+  return to automatic display. Tap **仅输入文字** to send the draft without
+  pressing Enter.
 - **Send a new task** to the current agent using the pencil button at the top
   right. Review the target and confirm. If the agent is waiting for input,
   use the reply box or terminal keys.
@@ -287,22 +290,67 @@ then the first task in the list.
   light or dark mode.
 
 Each task has separate reply and new-task drafts in page memory. Switching
-back through the drawer restores those drafts. Reloading or signing out
+back through the drawer restores those drafts. Identified Codex conversations
+in one pane keep separate drafts. For drafts written after starting offline
+or before the conversation was identified, tap **找回草稿** to review the
+destination and restore the text without sending it. Reloading or signing out
 clears them. **Opening a system notification in an existing page reloads it
 and clears all drafts on that page.** Sending is disabled while offline or
 when the selected task closes.
 
 ### Read recent output
 
-The conversation shows up to 80 recent lines of terminal output for the
-selected pane. It refreshes about every 3 seconds, or every 10 seconds for
-idle and completed tasks. Below the output you can see the last successful
-read time, refresh manually, or copy plain text. Automatic reads stop while
-offline or in the background.
+Choose a reading mode under **⋯ → 显示内容** (Display).
 
+- **自动** (Auto, the default) shows user messages and final replies from up
+  to the last 8 turns of the current Codex conversation. Long messages may
+  be truncated. Images and audio appear as `[图片]` and `[音频]` placeholders.
+  Swipe horizontally inside a code block to see long lines. Copied text
+  includes role labels. The terminal appears automatically for approvals,
+  interactive prompts, or when the conversation cannot be verified.
+- **原始终端** (Raw terminal) always shows up to the last 80 lines of the
+  selected Herdr pane. Use it to check commands, logs, and output from
+  other agents. Copying returns plain text.
+
+The page refreshes about every 3 seconds, or every 10 seconds for idle and
+completed tasks. Below the output you can see the last successful read time
+and refresh manually. Automatic reads stop while offline or in the background.
 Scroll up or use **⋯ → 暂停更新** to pause updates. **清除预览** clears the
 preview on the phone and pauses updates. Tap **回到最新** to jump to the
 latest output or **⋯ → 恢复更新** to resume.
+
+### Enable native Codex messages (optional)
+
+Bridge and the Codex CLI must share the same local `$CODEX_HOME` (default
+`~/.codex`). Bridge reads only sessions already loaded by the local Codex
+daemon through `$CODEX_HOME/app-server-control/app-server-control.sock`.
+It never starts or resumes a session. Replies, keys, and new tasks still go
+through Herdr.
+
+Set the terminal title in `$CODEX_HOME/config.toml`. If `[tui]` already
+exists, update just `terminal_title` in that section.
+
+```toml
+[tui]
+terminal_title = ["activity", "thread-title", "project-name", "thread-id"]
+```
+
+The setting changes local Codex window titles when you start or resume a
+session. Keep `thread-id` last. Its value at the end of the title must
+uniquely identify a loaded thread, and the pane's foreground working
+directory must exactly match the thread's directory. The phone hides the
+thread ID in task titles.
+
+When upgrading from an older version, save any drafts on the phone. From the
+project directory, update dependencies, restart Bridge with your usual
+startup options, and sign in again using the new pairing code.
+
+```bash
+pnpm install --frozen-lockfile
+node src/launcher.js stop
+node src/launcher.js ensure
+node src/launcher.js pair
+```
 
 ### Handle notifications directly
 
@@ -313,8 +361,9 @@ login. Older links with only a `pane` parameter still work. If the target is
 missing or closed, sending stays disabled until you choose an available task.
 
 Notifications carry only the agent, status, and location needed to find the
-task. The page fetches output after authentication. Terminal output stays
-out of push payloads, notification URLs, and bridge state files.
+task. The page fetches content after authentication. Conversations and
+terminal output stay out of push payloads, notification URLs, and bridge
+state files.
 
 ### Push delivery
 
@@ -325,16 +374,28 @@ Open **⋯ → 任务提醒** to see pending and recent delivery status for this
 
 ### Output and control APIs
 
-The conversation requests Herdr's output snapshot with
-`source=recent_unwrapped&format=ansi&strip_ansi=0`. The browser safely renders
-common terminal colors, bold text, and underlines. Complex cursor movement
-and alternate-screen controls are reduced to readable text. The output
-endpoint still defaults to plain text.
+`GET /api/panes/{pane_id}/output` defaults to plain terminal text. The phone
+requests `source=recent_unwrapped&format=ansi&strip_ansi=0` to preserve common
+terminal colors, bold text, and underlines. Complex cursor movement and
+alternate-screen controls are reduced to readable text.
+
+Native messages use the same endpoint. If `GET /api/state` provides a
+nonempty string `conversation_key` for the pane, add `view=auto` to the output request and
+pass that value in the `X-Conversation-Key` header. Read `conversation.messages`
+when available. Otherwise the response contains terminal output.
 
 ```text
 POST /api/control/prompt  { "pane_id": "<public pane id>", "text": "..." }
 POST /api/control/input   { "pane_id": "<public pane id>", "text": "...", "keys": ["enter"] }
 ```
+
+The phone echoes the pane's `conversation_key` in both POST bodies. A `null`
+value means Codex was running but its conversation could not be identified.
+Bridge rejects that request if the conversation has since become identifiable.
+Older clients that omit the field still send by pane. Reads and writes with
+a stale key return `409 conversation_changed`. Verify the target before
+retrying. Two unidentified conversations in the same pane cannot be
+distinguished. Herdr verification and sending are separate operations.
 
 Both endpoints return `202` after Herdr accepts the request. `agent.prompt`
 accepts up to 32 KiB of task text. `pane.send_input` accepts up to 8 KiB of

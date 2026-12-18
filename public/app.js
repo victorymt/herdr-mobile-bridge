@@ -1,8 +1,10 @@
 import { parseDeepLink } from './deep-link.js';
-import { ansiToText, renderAnsi } from './ansi.js?v=36';
-import { setupDrawerSwipe, setupPanels, setupTheme, setupViewport } from './shell.js?v=36';
+import { ansiToText, renderAnsi } from './ansi.js?v=37';
+import { renderConversation } from './conversation.js?v=37';
+import { setupDrawerSwipe, setupPanels, setupTheme, setupViewport } from './shell.js?v=37';
 
 const $ = (id) => document.getElementById(id);
+const OUTPUT_VIEW_KEY = 'herdr-mobile-bridge:output-view';
 
 const model = {
   authenticated: false,
@@ -17,11 +19,15 @@ const model = {
   workspaces: [],
   output: '',
   outputPlain: '',
+  conversation: null,
+  outputView: storageGet(OUTPUT_VIEW_KEY) === 'terminal' ? 'terminal' : 'auto',
   // Only output from the current selection may reach the screen or clipboard.
-  outputPaneId: '',
+  outputTarget: '',
+  terminalVerified: false,
+  conflictTarget: '',
   selectedPane: '',
   rememberOnReconnect: false,
-  draftPane: '',
+  draftTarget: '',
   drafts: new Map(),
   controlBusy: false,
   promptOpenCount: 0,
@@ -64,6 +70,7 @@ const SESSION_MARKER_KEY = 'herdr-mobile-bridge:authenticated:v1';
 const STATE_DEBOUNCE_MS = 280;
 const OUTPUT_BOTTOM_THRESHOLD = 36;
 let renderedOutput = null;
+let renderedMessages = '';
 const listMarkup = new WeakMap();
 
 const STATUS_LABELS = {
@@ -226,7 +233,10 @@ function csrfToken() {
 function setConnection(connected, reason = '', syncing = false) {
   model.connected = Boolean(connected);
   model.syncing = syncing;
-  if (!connected) invalidateOutputRequest();
+  if (!connected) {
+    model.terminalVerified = false;
+    invalidateOutputRequest();
+  }
   const dot = $('status-dot');
   const label = $('connection-label');
   const banner = $('offline-banner');
@@ -504,6 +514,23 @@ function selectedTask() {
   return model.panes.find((pane) => pane.pane_id && pane.pane_id === model.selectedPane);
 }
 
+// A single Herdr pane can change conversations without closing or losing focus.
+function taskTarget(pane) {
+  // Keep a live, unbound Codex pane (null) distinct from a cached or
+  // non-Codex pane (undefined). Neither identifies a specific thread.
+  return pane ? JSON.stringify({ id: pane.pane_id, key: pane.conversation_key, cached: pane.cachedCodex }) : '';
+}
+
+function preferConversation(pane) {
+  return Boolean(pane?.conversation_key && model.outputView === 'auto'
+    && taskStatus(pane) !== 'blocked' && $('terminal-keys').hidden);
+}
+
+function terminalReady(pane) {
+  return pane?.conversation_key === undefined
+    || (model.terminalVerified && model.outputTarget === taskTarget(pane));
+}
+
 function renderTaskContext(target) {
   const link = model.deepLink;
   const status = target ? taskStatus(target) : 'unknown';
@@ -531,6 +558,7 @@ function renderTaskContext(target) {
   if ($('attention-detail').textContent !== note) $('attention-detail').textContent = note;
   $('attention-keys').hidden = !blocked;
   $('attention-keys').disabled = !model.connected;
+  $('draft-notice').hidden = !unboundDraft(target);
 }
 
 // Snapshot refreshes must not move keyboard focus or interrupt a pending tap.
@@ -649,7 +677,9 @@ function clearOutput() {
   invalidateOutputRequest();
   model.output = '';
   model.outputPlain = '';
-  model.outputPaneId = '';
+  model.conversation = null;
+  model.terminalVerified = false;
+  model.outputTarget = '';
   model.outputError = '';
   model.outputReadAt = 0;
   model.outputPaused = false;
@@ -657,12 +687,15 @@ function clearOutput() {
 
 function renderOutput(target = selectedTask()) {
   const node = $('output-console');
+  const messages = $('conversation-messages');
+  const conversation = model.conversation;
   const text = model.output;
   const empty = $('output-empty');
   const missing = !target && (model.selectedPane || model.deepLink?.targetsTask);
   node.hidden = !text;
-  empty.hidden = Boolean(text);
-  if (!text) {
+  messages.hidden = !conversation;
+  empty.hidden = Boolean(text || conversation);
+  if (!empty.hidden) {
     let title = '暂无输出';
     let detail = '任务有新进展时会自动显示。';
     if (!target) {
@@ -694,6 +727,14 @@ function renderOutput(target = selectedTask()) {
     renderAnsi(node, text);
     if (text) announce(`已加载 ${model.outputPlain.split('\n').length} 行输出`);
   }
+  const signature = conversation ? JSON.stringify(conversation.messages) : '';
+  if (renderedMessages !== signature) {
+    renderedMessages = signature;
+    if (conversation) {
+      renderConversation(messages, conversation);
+      announce(`已加载 ${conversation.messages.length} 条 Codex 消息`);
+    } else messages.replaceChildren();
+  }
   renderOutputControls(target);
   if (!model.outputPaused) scrollToLatest();
 }
@@ -703,23 +744,29 @@ function renderOutputControls(target = selectedTask()) {
   $('output-actions').hidden = !target;
   $('output-refresh').disabled = !available || model.outputLoading;
   $('output-refresh').classList.toggle('is-spinning', model.outputLoading && !model.outputReadAt);
-  $('copy-output').disabled = !model.output;
-  $('clear-output').disabled = !model.output && !model.outputLoading;
+  $('copy-output').disabled = !model.outputPlain;
+  $('clear-output').disabled = !model.output && !model.conversation && !model.outputLoading;
+  $('conversation-progress').hidden = model.conversation?.status !== 'active' || !available || model.outputPaused || Boolean(model.outputError);
+  for (const button of document.querySelectorAll('[data-output-view]')) {
+    button.setAttribute('aria-pressed', String(model.outputView === button.dataset.outputView));
+  }
   $('output-follow').disabled = !available;
   $('output-follow').querySelector('span').textContent = model.outputPaused ? '恢复更新' : '暂停更新';
   $('output-jump-latest').hidden = !model.outputPaused || !available;
   const time = model.outputReadAt ? new Date(model.outputReadAt).toLocaleTimeString('zh-CN', { hour12: false }) : '';
   const status = model.syncing ? '同步中' : !model.connected ? '离线' : model.outputPaused ? '已暂停'
     : model.outputError ? '更新失败' : time ? '更新于' : '正在读取…';
-  const next = time ? `${status} ${time}` : status;
+  const source = model.conversation ? 'Codex 消息' : '终端';
+  const next = time ? `${source} · ${status} ${time}` : status;
   if ($('output-status').textContent !== next) $('output-status').textContent = next;
   if ($('output-error').textContent !== model.outputError) $('output-error').textContent = model.outputError;
+  updateSendActions(target);
 }
 
 function renderSelection() {
   const target = selectedTask();
-  syncDraftTarget(model.selectedPane);
-  if (!target || (model.outputPaneId && model.outputPaneId !== model.selectedPane)) clearOutput();
+  if (target || !model.selectedPane) syncDraftTarget(taskTarget(target));
+  if (!target || (model.outputTarget && model.outputTarget !== taskTarget(target))) clearOutput();
   renderControlAvailability(target);
   renderTaskContext(target);
   renderTaskList();
@@ -735,10 +782,7 @@ function renderControlAvailability(target) {
     : model.connected ? '' : '离线，可先编辑，恢复连接后再发送。';
   if ($('prompt-status').textContent !== status) $('prompt-status').textContent = status;
   if (!target) setKeypad(false);
-  updateReplyActions();
-  for (const button of [$('prompt-button'), ...document.querySelectorAll('[data-input-key]')]) {
-    button.disabled = !model.connected || !target || model.controlBusy;
-  }
+  updateSendActions(target);
 }
 
 function renderFocus() {
@@ -778,6 +822,9 @@ function render(data, { cached = false } = {}) {
   // extending its lifetime forever.
   if (!cached) saveCachedState(body);
   model.panes = Array.isArray(body.panes || snapshot.panes) ? (body.panes || snapshot.panes).filter((pane) => pane?.pane_id) : [];
+  if (cached) {
+    model.panes = model.panes.map((pane) => pane.agent === 'codex' ? { ...pane, cachedCodex: true } : pane);
+  }
   model.workspaces = Array.isArray(body.workspaces || snapshot.workspaces) ? (body.workspaces || snapshot.workspaces) : [];
   // Notifications always take precedence, including missing or closed targets.
   // Never redirect an open form to a different task as the list changes.
@@ -798,13 +845,25 @@ function render(data, { cached = false } = {}) {
       || focused?.pane_id || model.panes[0]?.pane_id || '';
   }
   const current = selectedTask();
-  if (!wasBlocked) model.reminderDismissed = false;
+  const switched = previous && current && taskTarget(previous) !== taskTarget(current);
+  const intervention = current?.conversation_key && !wasBlocked && taskStatus(current) === 'blocked';
+  const resumed = wasBlocked && preferConversation(current);
+  if (switched || (intervention && !model.outputPaused && (model.conversation || model.outputLoading))) {
+    clearOutput();
+    if (switched) {
+      setKeypad(false);
+      if ($('new-task').open) $('new-task').close();
+      if (model.connected) showToast('当前对话已变化，请核对后再发送');
+    }
+  }
+  if (switched || !wasBlocked) model.reminderDismissed = false;
   if (!cached) {
     // A background state poll in an older tab must not overwrite a newer choice.
     if ((!previous || model.rememberOnReconnect) && current) storageSet(LAST_TASK_KEY, current.pane_id);
     model.rememberOnReconnect = false;
     model.lastSyncAt = Date.now();
   }
+  return switched || intervention || resumed;
 }
 
 async function refreshState({ quiet = false } = {}) {
@@ -829,8 +888,8 @@ async function refreshState({ quiet = false } = {}) {
       if (!current()) return null;
       request.controller.signal.throwIfAborted();
       if (navigator.onLine === false) throw Object.assign(new Error('offline'), { code: 'offline' });
-      const needsOutput = !model.connected || !selectedTask();
-      render(data);
+      const reconnecting = !model.connected || !selectedTask();
+      const needsOutput = render(data) || reconnecting;
       if (!model.authenticated) {
         setSessionMarker(true);
         setAuthenticated(true);
@@ -843,8 +902,9 @@ async function refreshState({ quiet = false } = {}) {
         showLinkedWorkspace();
       }
       if (needsOutput && canFollowOutput(model.selectedPane)) {
-        // A 404 can outlive a state snapshot. Avoid an immediate retry loop.
-        if (model.outputError) scheduleOutputRefresh(model.selectedPane, 15_000);
+        // Avoid an immediate retry loop if a 404 or 409 outlives a snapshot.
+        if (model.conflictTarget && model.conflictTarget === taskTarget(selectedTask())) scheduleOutputRefresh(model.selectedPane, 1500);
+        else if (model.outputError) scheduleOutputRefresh(model.selectedPane, 15_000);
         else void loadPaneOutput({ quiet: true });
       }
       return data;
@@ -914,7 +974,8 @@ function resetSession() {
   model.workspaces = [];
   model.selectedPane = '';
   model.rememberOnReconnect = false;
-  model.draftPane = '';
+  model.draftTarget = '';
+  model.conflictTarget = '';
   model.drafts.clear();
   model.taskFilter = 'all';
   model.deepLink = null;
@@ -945,9 +1006,20 @@ function handleExpiredSession(error) {
   return true;
 }
 
-function recheckMissingTask(error, paneId) {
+function recheckMissingTask(error, pane, { sending = false } = {}) {
+  if (taskTarget(selectedTask()) !== taskTarget(pane) || !model.connected) return;
+  if (error.payload?.error?.code === 'conversation_changed') {
+    clearOutput();
+    model.conflictTarget = taskTarget(pane);
+    model.outputError = '对话已变化，请核对当前任务。';
+    if ($('new-task').open) $('new-task').close();
+    setKeypad(false);
+    showToast(sending ? '对话已变化，本次未发送。请核对当前任务。' : model.outputError);
+    revalidateState('正在同步电脑端的对话…');
+    return;
+  }
   if (error.status !== 404 && error.payload?.error?.code !== 'pane_not_found') return;
-  if (model.selectedPane === paneId && model.connected) revalidateState('正在确认当前任务是否可用…');
+  revalidateState('正在确认当前任务是否可用…');
 }
 
 function scheduleStateRefresh(delay = STATE_DEBOUNCE_MS) {
@@ -1188,9 +1260,12 @@ async function focusWorkspace(id) {
 
 async function loadPaneOutput({ quiet = false } = {}) {
   const id = model.selectedPane;
-  if (!model.authenticated || !model.connected || !selectedTask()) return false;
+  const pane = selectedTask();
+  if (!model.authenticated || !model.connected || !pane) return false;
+  const auto = preferConversation(pane);
+  const firstRead = !model.outputReadAt;
   invalidateOutputRequest();
-  model.outputPaneId = id;
+  model.outputTarget = taskTarget(pane);
   model.outputError = '';
   model.outputLoading = true;
   const requestId = model.outputRequest;
@@ -1200,19 +1275,37 @@ async function loadPaneOutput({ quiet = false } = {}) {
   if (model.outputReadAt) renderOutputControls();
   else renderOutput();
   try {
-    const data = await api(`/api/panes/${encodeURIComponent(id)}/output?lines=80&source=recent_unwrapped&format=ansi&strip_ansi=0`, { signal: controller.signal });
+    const path = `/api/panes/${encodeURIComponent(id)}/output?lines=80&source=recent_unwrapped&format=ansi&strip_ansi=0`;
+    const data = await api(auto ? `${path}&view=auto` : path, {
+      signal: controller.signal,
+      headers: pane.conversation_key ? { 'X-Conversation-Key': pane.conversation_key } : {},
+    });
     if (requestId !== model.outputRequest) return false;
-    model.output = String(data.output ?? data.text ?? data.read?.text ?? '');
-    model.outputPlain = String(data.plain_text ?? ansiToText(model.output));
+    const conversation = auto && data.pane_id === id && data.conversation;
+    if (Array.isArray(conversation?.messages) && conversation.messages.length
+        && conversation.messages.every((message) => ['user', 'assistant'].includes(message?.role)
+          && typeof message.text === 'string' && message.text.trim())) {
+      model.conversation = conversation;
+      model.output = '';
+      model.outputPlain = conversation.messages.map(({ role, text, truncated }) =>
+        `${role === 'user' ? '你' : 'Codex'}\n${text}${truncated ? '\n（消息已截断）' : ''}`).join('\n\n');
+    } else {
+      model.conversation = null;
+      model.output = String(data.output ?? data.text ?? data.read?.text ?? '');
+      model.outputPlain = String(data.plain_text ?? ansiToText(model.output));
+    }
     model.outputReadAt = Date.now();
     model.outputError = '';
+    model.terminalVerified = !model.conversation && Boolean(model.outputPlain.trim());
+    if (model.conflictTarget === model.outputTarget) model.conflictTarget = '';
     return true;
   } catch (error) {
     if (requestId !== model.outputRequest) return false;
     if (handleExpiredSession(error)) return false;
+    model.terminalVerified = false;
     model.outputError = statusErrorMessage(error, '读取失败，请稍后重试。');
-    recheckMissingTask(error, id);
-    if (!quiet) showToast(statusErrorMessage(error, '无法读取输出'));
+    recheckMissingTask(error, pane);
+    if (!quiet && requestId === model.outputRequest) showToast(statusErrorMessage(error, '无法读取输出'));
     return false;
   } finally {
     clearTimeout(timeout);
@@ -1220,8 +1313,12 @@ async function loadPaneOutput({ quiet = false } = {}) {
       model.outputController = null;
       model.outputLoading = false;
       renderOutput();
-      const status = taskStatus(model.panes.find((pane) => pane.pane_id === id));
+      if (firstRead && model.outputPaused && !$('terminal-keys').hidden) scrollToLatest();
+      const status = model.conversation?.status || taskStatus(selectedTask());
       scheduleOutputRefresh(id, model.outputError ? 15_000 : ['done', 'idle'].includes(status) ? 10_000 : 3_000);
+      // An unmarked or blocked pane can become readable without an event.
+      if (pane.agent === 'codex' && (!pane.conversation_key || taskStatus(selectedTask()) === 'blocked')
+          && Date.now() - model.lastSyncAt > 15_000) scheduleStateRefresh();
     }
   }
 }
@@ -1241,11 +1338,15 @@ function enforceByteLimit(field) {
   return written;
 }
 
-function updateReplyActions() {
+function updateSendActions(target = selectedTask()) {
   const input = $('input-text');
-  const unavailable = !model.connected || input.disabled || model.controlBusy;
+  const unavailable = !model.connected || !target || model.controlBusy || model.conflictTarget === taskTarget(target);
+  const keysDisabled = unavailable || !terminalReady(target);
   $('reply-button').disabled = unavailable || !input.value.trim();
-  $('input-text-button').disabled = unavailable || !input.value;
+  $('prompt-button').disabled = unavailable;
+  $('input-text-button').disabled = keysDisabled || !input.value;
+  for (const button of $('terminal-keys').querySelectorAll('[data-input-key]')) button.disabled = keysDisabled;
+  $('recover-draft').disabled = unavailable;
 }
 
 function updateControlCounts() {
@@ -1253,7 +1354,7 @@ function updateControlCounts() {
   const input = $('input-text');
   const promptBytes = enforceByteLimit(prompt);
   const inputBytes = enforceByteLimit(input);
-  updateReplyActions();
+  updateSendActions();
   $('prompt-count').textContent = `${promptBytes.toLocaleString('zh-CN')} / ${Number(prompt.dataset.maxBytes).toLocaleString('zh-CN')} 字节`;
   $('input-count').hidden = inputBytes < Number(input.dataset.maxBytes) * 0.8;
   $('input-count').textContent = `${inputBytes.toLocaleString('zh-CN')} / ${Number(input.dataset.maxBytes).toLocaleString('zh-CN')}`;
@@ -1264,21 +1365,21 @@ function clearControlError(id) {
   if (node) node.textContent = '';
 }
 
-// Drafts stay in page memory and belong to their original pane.
-function syncDraftTarget(paneId) {
-  if (model.draftPane === paneId) return;
+// Drafts stay in page memory and belong to their original pane and thread.
+function syncDraftTarget(target) {
+  if (model.draftTarget === target) return;
   const input = $('input-text');
   const prompt = $('prompt-text');
-  if (model.draftPane && (input.value || prompt.value)) {
-    model.drafts.set(model.draftPane, {
+  if (model.draftTarget && (input.value || prompt.value)) {
+    model.drafts.set(model.draftTarget, {
       input: input.value, prompt: prompt.value,
       inputError: input.value && $('input-error').textContent,
       promptError: prompt.value && $('prompt-error').textContent,
     });
   }
-  const draft = model.drafts.get(paneId);
-  model.drafts.delete(paneId);
-  model.draftPane = paneId;
+  const draft = model.drafts.get(target);
+  model.drafts.delete(target);
+  model.draftTarget = target;
   input.value = draft?.input || '';
   prompt.value = draft?.prompt || '';
   $('input-error').textContent = draft?.inputError || '';
@@ -1286,15 +1387,53 @@ function syncDraftTarget(paneId) {
   updateControlCounts();
 }
 
-function finishSubmission(paneId, field, text) {
-  if (model.draftPane === paneId) {
+// The offline cache intentionally omits conversation keys. A draft created
+// there (or before Codex set its title) needs a deliberate choice of recipient.
+function unboundDraft(pane) {
+  if (!pane || pane.cachedCodex) return;
+  const sources = [{ cachedCodex: true }];
+  if (pane.conversation_key !== undefined) sources.push({ conversation_key: null }, {});
+  for (const source of sources) {
+    const target = taskTarget({ pane_id: pane.pane_id, ...source });
+    const draft = model.drafts.get(target);
+    if (target !== model.draftTarget && (draft?.input || draft?.prompt)) return { target, draft };
+  }
+}
+
+function recoverDraft() {
+  const pane = selectedTask();
+  const pending = unboundDraft(pane);
+  if (!pending || $('recover-draft').disabled) return;
+  const { target, draft } = pending;
+  if ((draft.input && $('input-text').value) || (draft.prompt && $('prompt-text').value)) {
+    showToast('请先保存并清空当前草稿，避免覆盖。');
+    return;
+  }
+  const preview = [draft.input && `回复：${draft.input.slice(0, 120)}`, draft.prompt && `新任务：${draft.prompt.slice(0, 120)}`].filter(Boolean);
+  if (!window.confirm(`将以下草稿放入“${paneIdentity(pane)}”的编辑框吗？不会自动发送。\n\n${preview.join('\n\n')}`)) return;
+  model.drafts.delete(target);
+  for (const field of ['input', 'prompt']) {
+    if (!draft[field]) continue;
+    $(`${field}-text`).value = draft[field];
+    $(`${field}-error`).textContent = draft[`${field}Error`] || '';
+  }
+  updateControlCounts();
+  $('draft-notice').hidden = !unboundDraft(pane);
+  if (draft.prompt && !draft.input) panels.open('new-task');
+  showToast('草稿已找回，请核对后再发送。');
+}
+
+function finishSubmission(pane, field, text) {
+  const target = taskTarget(pane);
+  if (model.draftTarget === target) {
     const node = $(`${field}-text`);
     if (node.value === text) node.value = '';
     updateControlCounts();
-    scheduleOutputRefresh(paneId);
+    scheduleOutputRefresh(pane.pane_id);
   } else {
-    const draft = model.drafts.get(paneId);
+    const draft = model.drafts.get(target);
     if (draft?.[field] === text) draft[field] = '';
+    $('draft-notice').hidden = !unboundDraft(selectedTask());
   }
   scheduleStateRefresh(0);
 }
@@ -1306,6 +1445,7 @@ function controlErrorMessage(error, fallback) {
     agent_not_ready: '该智能体尚未准备好接收任务。',
     agent_not_found: '找不到该智能体，请刷新状态后重试。',
     pane_not_found: '找不到该任务，请刷新状态后重试。',
+    conversation_changed: '电脑端已切换对话，本次未发送。',
     invalid_key: '该按键不受支持。',
     empty_agent_prompt: '请输入任务内容。',
     pane_send_failed: '终端暂时无法接收输入。',
@@ -1327,6 +1467,7 @@ async function sendAgentPrompt(event) {
   if (!model.connected) { $('prompt-error').textContent = '当前离线，恢复连接后才能发送任务。'; return; }
   const pane = model.panes.find((item) => item.pane_id === paneId);
   if (!pane) { $('prompt-error').textContent = '请先选择可用的任务。'; return; }
+  if (model.conflictTarget === taskTarget(pane)) return;
   if (!text.trim()) { $('prompt-error').textContent = '请输入任务内容。'; return; }
   const name = paneIdentity(pane);
   if (typeof window.confirm === 'function' && !window.confirm(`将任务发送到“${name}”吗？\n\n${text.slice(0, 180)}${text.length > 180 ? '…' : ''}`)) return;
@@ -1337,16 +1478,16 @@ async function sendAgentPrompt(event) {
   model.controlBusy = true;
   renderControlAvailability(selectedTask());
   try {
-    await api('/api/control/prompt', { method: 'POST', body: JSON.stringify({ pane_id: paneId, text }) });
+    await api('/api/control/prompt', { method: 'POST', body: JSON.stringify({ pane_id: paneId, conversation_key: pane.conversation_key, text }) });
     if (generation !== model.sessionGeneration) return;
-    finishSubmission(paneId, 'prompt', text);
-    if (promptOpenCount === model.promptOpenCount && model.selectedPane === paneId && !$('prompt-text').value && $('new-task').open) $('new-task').close();
+    finishSubmission(pane, 'prompt', text);
+    if (promptOpenCount === model.promptOpenCount && taskTarget(selectedTask()) === taskTarget(pane) && !$('prompt-text').value && $('new-task').open) $('new-task').close();
     showToast(`任务已发送到 ${name}`);
   } catch (error) {
     if (generation !== model.sessionGeneration || handleExpiredSession(error)) return;
-    recheckMissingTask(error, paneId);
+    recheckMissingTask(error, pane, { sending: true });
     const message = controlErrorMessage(error, '任务发送失败');
-    if (promptOpenCount === model.promptOpenCount && paneId === model.selectedPane && $('new-task').open) $('prompt-error').textContent = message;
+    if (promptOpenCount === model.promptOpenCount && taskTarget(selectedTask()) === taskTarget(pane) && $('new-task').open) $('prompt-error').textContent = message;
     else showToast(`${name} 任务发送失败。${message}`);
   } finally {
     if (generation === model.sessionGeneration) {
@@ -1370,6 +1511,7 @@ async function sendPaneInput(button) {
   if (!model.connected) { $('input-error').textContent = '当前离线，恢复连接后才能发送输入。'; return; }
   const pane = model.panes.find((item) => item.pane_id === paneId);
   if (!pane) { $('input-error').textContent = '请先选择可用的任务。'; return; }
+  if (model.conflictTarget === taskTarget(pane) || (!reply && !terminalReady(pane))) return;
   // Even a programmatic submit must never confirm a terminal prompt by accident.
   if (reply && !text.trim()) return;
   if (!text && !key) { $('input-error').textContent = '请输入文字或选择一个按键。'; return; }
@@ -1379,15 +1521,15 @@ async function sendPaneInput(button) {
   model.controlBusy = true;
   renderControlAvailability(selectedTask());
   try {
-    await api('/api/control/input', { method: 'POST', body: JSON.stringify({ pane_id: paneId, text, keys }) });
+    await api('/api/control/input', { method: 'POST', body: JSON.stringify({ pane_id: paneId, conversation_key: pane.conversation_key, text, keys }) });
     if (generation !== model.sessionGeneration) return;
-    finishSubmission(paneId, 'input', text);
+    finishSubmission(pane, 'input', text);
     const result = reply ? '回复已发送' : key ? `已发送 ${key === 'enter' ? '回车' : key}` : '文字已输入，尚未回车';
-    showToast(paneId === model.selectedPane ? result : `${name} · ${result}`);
+    showToast(taskTarget(selectedTask()) === taskTarget(pane) ? result : `${name} · ${result}`);
   } catch (error) {
     if (generation !== model.sessionGeneration || handleExpiredSession(error)) return;
-    recheckMissingTask(error, paneId);
-    if (paneId === model.selectedPane) $('input-error').textContent = controlErrorMessage(error, '输入发送失败');
+    recheckMissingTask(error, pane, { sending: true });
+    if (taskTarget(selectedTask()) === taskTarget(pane)) $('input-error').textContent = controlErrorMessage(error, '输入发送失败');
     else showToast(`${name} 输入发送失败`);
   } finally {
     if (generation === model.sessionGeneration) {
@@ -1398,11 +1540,28 @@ async function sendPaneInput(button) {
   }
 }
 
+function reloadOutputView({ paused = false } = {}) {
+  clearOutput();
+  model.outputPaused = paused;
+  renderOutput();
+  if (model.connected) void loadPaneOutput();
+}
+
 function setKeypad(open) {
+  const pane = selectedTask();
+  const changed = $('terminal-keys').hidden === open;
   $('terminal-keys').hidden = !open;
   if (open) $('terminal-keys').focus({ preventScroll: true });
   for (const id of ['input-tools-toggle', 'attention-keys']) {
     $(id).setAttribute('aria-expanded', String(open));
+  }
+  if (!changed || !model.connected || pane?.conversation_key === undefined) return;
+  // Opening the keypad is an explicit terminal read, even after clearing the
+  // preview. Closing a panel must not restart a paused reader's polling.
+  if (open && (!terminalReady(pane) || model.outputPaused || model.outputLoading)) {
+    reloadOutputView({ paused: model.outputPaused });
+  } else if (!open && model.outputTarget && !model.outputPaused && preferConversation(pane)) {
+    reloadOutputView();
   }
 }
 
@@ -1558,7 +1717,7 @@ function setupOutputScrolling() {
   }
   scroller.addEventListener('scroll', () => {
     if (size && (size.width !== scroller.clientWidth || size.height !== scroller.clientHeight)) return;
-    if (!model.output || model.outputPaused || !model.authenticated) return;
+    if ((!model.output && !model.conversation) || model.outputPaused || !model.authenticated) return;
     const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
     if (distance > OUTPUT_BOTTOM_THRESHOLD) setOutputPaused(true);
   }, { passive: true });
@@ -1591,6 +1750,7 @@ function setupConnectivityListeners() {
   document.addEventListener('visibilitychange', () => {
     restartPushStatus();
     if (document.hidden) {
+      model.terminalVerified = false;
       invalidateOutputRequest();
       return;
     }
@@ -1608,10 +1768,11 @@ function setupConnectivityListeners() {
 }
 
 async function copyOutput() {
-  if (model.outputPaneId !== model.selectedPane || !selectedTask()) return;
+  const target = taskTarget(selectedTask());
+  if (!target || model.outputTarget !== target) return;
   const generation = model.sessionGeneration;
-  const paneId = model.selectedPane;
-  const current = () => generation === model.sessionGeneration && paneId === model.outputPaneId && paneId === model.selectedPane;
+  const current = () => generation === model.sessionGeneration && target === model.outputTarget
+    && target === taskTarget(selectedTask()) && text === model.outputPlain;
   const text = String(model.outputPlain || ansiToText(model.output || ''));
   if (!text) { showToast('当前没有可复制的输出'); return; }
   try {
@@ -1679,6 +1840,16 @@ $('diagnostics-details')?.addEventListener('toggle', (event) => {
 $('refresh-button').addEventListener('click', () => { $('refresh-button').classList.add('is-spinning'); void refreshState().catch(() => {}); });
 $('output-refresh').addEventListener('click', () => void loadPaneOutput());
 $('copy-output').addEventListener('click', copyOutput);
+$('recover-draft').addEventListener('click', recoverDraft);
+for (const button of document.querySelectorAll('[data-output-view]')) {
+  button.addEventListener('click', () => {
+    panels.close();
+    if (model.outputView === button.dataset.outputView) return;
+    model.outputView = button.dataset.outputView;
+    storageSet(OUTPUT_VIEW_KEY, model.outputView);
+    reloadOutputView();
+  });
+}
 $('output-jump-latest').addEventListener('click', jumpOutputLatest);
 $('output-follow').addEventListener('click', () => {
   panels.close();

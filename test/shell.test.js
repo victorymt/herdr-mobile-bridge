@@ -103,6 +103,11 @@ test('an edge swipe opens the drawer and a reverse swipe closes it without inter
   swipe(document.body, 12, 24);
   swipe(document.body, 12, 105, 180);
   swipe(document.querySelector('textarea'), 12, 180);
+  const messages = document.createElement('div');
+  messages.id = 'conversation-messages';
+  messages.innerHTML = '<pre><code>long code</code></pre>';
+  document.body.append(messages);
+  swipe(messages.querySelector('code'), 12, 180);
   assert.equal(drawer.open, false);
   swipe(document.body, 12, 180);
   assert.equal(drawer.open, true);

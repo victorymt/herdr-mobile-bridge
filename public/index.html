@@ -6,7 +6,8 @@
   <meta name="theme-color" content="#e5ecff">
   <meta name="description" content="Herdr 智能体移动会话">
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="stylesheet" href="/styles.css?v=36">
+  <link rel="stylesheet" href="/styles.css?v=37">
+  <link rel="stylesheet" href="/conversation.css?v=37">
   <title>Herdr · 移动会话</title>
 </head>
 <body>
@@ -85,6 +86,7 @@
     <div class="banners">
       <div class="offline-banner" id="offline-banner" role="status" hidden></div>
       <div class="update-banner" id="update-banner" role="status" hidden>新版界面可用，重载会清空草稿<button class="secondary-button" id="update-reload" type="button">重新加载新版</button></div>
+      <div class="update-banner" id="draft-notice" role="status" hidden>有草稿尚未确认所属对话<button class="text-button" id="recover-draft" type="button">找回草稿</button></div>
       <div id="attention-note" class="attention-note" hidden>
         <svg class="glyph" aria-hidden="true"><use href="#i-attention"></use></svg>
         <span id="attention-detail" role="status"></span>
@@ -100,6 +102,8 @@
           <strong id="empty-title"></strong><p id="empty-detail"></p>
           <button type="button" class="secondary-button" id="empty-switch" data-panel="task-drawer">切换任务</button>
         </div>
+        <div id="conversation-messages" hidden></div>
+        <p id="conversation-progress" role="status" hidden>Codex 正在处理…</p>
         <pre id="output-console" class="output-console"></pre>
         <div class="output-actions" id="output-actions">
           <button type="button" class="icon-button" id="copy-output" aria-label="复制输出" title="复制输出"><svg class="glyph" aria-hidden="true"><use href="#i-copy"></use></svg></button>
@@ -161,6 +165,13 @@
         <button type="button" id="output-follow" class="secondary-button"><svg class="glyph" aria-hidden="true"><use href="#i-idle"></use></svg><span>暂停更新</span></button>
         <button type="button" id="clear-output" class="secondary-button"><svg class="glyph" aria-hidden="true"><use href="#i-clear"></use></svg>清除预览</button>
       </div>
+      <div class="appearance option"><svg class="glyph" aria-hidden="true"><use href="#i-output"></use></svg>显示内容
+        <div role="group" aria-label="显示内容" aria-describedby="output-view-hint">
+          <button type="button" data-output-view="auto" aria-pressed="true">自动</button>
+          <button type="button" data-output-view="terminal" aria-pressed="false">原始终端</button>
+        </div>
+      </div>
+      <p class="panel-caption" id="output-view-hint">优先显示 Codex 最近 8 轮问答。需要操作或无法识别对话时显示终端。</p>
       <button type="button" class="option" data-panel="focus-view" id="focus-toggle"><svg class="glyph" aria-hidden="true"><use href="#i-focus"></use></svg>电脑显示<svg class="glyph" aria-hidden="true"><use href="#i-chevron"></use></svg></button>
       <button type="button" class="option" data-panel="push-card" id="notification-toggle"><svg class="glyph" aria-hidden="true"><use href="#i-bell"></use></svg>任务提醒<svg class="glyph" aria-hidden="true"><use href="#i-chevron"></use></svg></button>
       <div class="appearance option"><svg class="glyph" aria-hidden="true"><use href="#i-theme"></use></svg>外观
@@ -201,6 +212,6 @@
     </dialog>
   </main>
   <div class="toast" id="toast" role="status" hidden></div>
-  <script src="/app.js?v=36" type="module"></script>
+  <script src="/app.js?v=37" type="module"></script>
 </body>
 </html>

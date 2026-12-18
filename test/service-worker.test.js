@@ -160,15 +160,16 @@ test('the installed shell serves the versioned page and all its modules offline'
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const manifest = JSON.parse(readFileSync(new URL('../public/manifest.webmanifest', import.meta.url), 'utf8'));
   const script = window.document.querySelector('script[type="module"]').getAttribute('src');
-  const style = window.document.querySelector('link[rel="stylesheet"]').getAttribute('href');
+  const styles = [...window.document.querySelectorAll('link[rel="stylesheet"]')].map((node) => node.getAttribute('href'));
   const manifestPath = window.document.querySelector('link[rel="manifest"]').getAttribute('href');
   assert.equal(script, `/app.js?v=${version}`);
-  assert.equal(style, `/styles.css?v=${version}`);
+  assert.deepEqual(styles, [`/styles.css?v=${version}`, `/conversation.css?v=${version}`]);
   const imports = [...app.matchAll(/^import .*? from ['"]\.\/([^'"]+)['"]/gm)].map((match) => `/${match[1]}`);
   assert.ok(imports.includes(`/shell.js?v=${version}`));
   assert.ok(imports.includes(`/ansi.js?v=${version}`));
+  assert.ok(imports.includes(`/conversation.js?v=${version}`));
   assert.ok(imports.some((path) => path.split('?')[0] === '/deep-link.js'));
-  const assets = [manifest.start_url, '/index.html', script, style, manifestPath, ...imports, ...manifest.icons.map((icon) => icon.src)];
+  const assets = [manifest.start_url, '/index.html', script, ...styles, manifestPath, ...imports, ...manifest.icons.map((icon) => icon.src)];
   for (const path of assets) {
     assert.equal(await worker.request(path), path, `missing offline asset ${path}`);
   }
@@ -179,7 +180,7 @@ test('offline notification navigation gets the shell while session and control r
   const worker = loadServiceWorker();
   await worker.install();
   assert.equal(await worker.request('/?view=attention&pane=p1&status=blocked'), '/index.html');
-  for (const path of ['/api/state', '/api/stream', '/api/panes/p1/output?format=ansi', 'https://other.example.test/']) {
+  for (const path of ['/api/state', '/api/stream', '/api/panes/p1/output?format=ansi', '/api/panes/p1/output?view=auto', 'https://other.example.test/']) {
     assert.equal(worker.request(path), undefined, path);
   }
   assert.equal(worker.request('/api/control/input', 'POST'), undefined);
