@@ -88,14 +88,20 @@ test('pairing HTTP endpoints require owner Bearer to generate and protect sessio
 
 test('pair CLI checks live runtime and configuration without creating absent config', async (context) => {
   const root = await mkdtemp(join(tmpdir(), 'herdr-pair-cli-'));
-  context.after(() => rm(root, { recursive: true, force: true }));
+  let server;
+  context.after(async () => {
+    try {
+      await server?.close();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
   const configDir = join(root, 'config');
   const stateDir = join(root, 'state');
   await assert.rejects(pairBridge({ configDir, stateDir, env: {} }), /Bridge 未运行/);
   assert.deepEqual(await readdir(root), []);
   const config = loadConfigSync({ configDir, stateDir, token: 'cli-owner', secret: 'cli-hook', port: 0, env: {} });
-  const server = new BridgeServer({ config, herdrClient: { snapshot: async () => ({}) } });
-  context.after(() => server.close());
+  server = new BridgeServer({ config, herdrClient: { snapshot: async () => ({}) } });
   await server.start();
   const issued = await pairBridge({ config, env: {}, processInspector: () => undefined });
   assert.match(issued.code, /^\d{8}$/);
