@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { codexBinding, mobileConversation, mobileTitle } from '../src/codex-conversation.js';
+import { codexBinding, liveConversation, mobileConversation, mobileTitle } from '../src/codex-conversation.js';
 import { canonicalContext } from '../src/event-bus.js';
 
 const id = '01a287d4-f825-7442-97ba-ba18d75e8b5f';
@@ -140,4 +140,65 @@ test('frequent commands leave room for text and a trailing tool does not hide th
   const { messages } = mobileConversation({ thread, turns: [summary], latest }, { marker, cwd });
   assert.deepEqual(messages.filter((m) => m.kind !== 'tool').map((m) => m.text), ['开始', '检查中', '好的']);
   assert.equal(messages.filter((m) => m.kind === 'tool').length, 8);
+});
+
+function workingConversation(items = [user]) {
+  const active = { ...thread, status: { type: 'active', activeFlags: [] } };
+  const current = { ...turn, id: 'current', status: 'inProgress', items: [user] };
+  const latest = { ...current, itemsView: 'full', items };
+  const live = liveConversation({ thread: active, turns: [current], latest }, { marker, cwd });
+  return {
+    update: (method, params) => live.update({ method, params: { threadId: id, turnId: current.id, ...params } }),
+    messages: () => live.read().messages,
+  };
+}
+
+test('live progress reconciles a replayed prefix, concurrent tools, completions and late deltas', () => {
+  const persisted = { ...reply, id: 'saved', text: '已保存' };
+  const { update, messages } = workingConversation([user, persisted]);
+  const item = { type: 'agentMessage', phase: 'commentary', id: 'one', text: '正在' };
+  const tool = { type: 'collabAgentToolCall', id: 'tool', status: 'inProgress', prompt: 'private' };
+  const change = { itemId: item.id, delta: '检查' };
+  assert.equal(update('item/started', { item, threadId: 'other' }), false);
+  assert.equal(update('item/started', { item, turnId: 'past' }), false);
+  assert.equal(update('item/agentMessage/delta', change), false);
+  assert.equal(update('item/started', { item: persisted }), false);
+  assert.equal(update('item/started', { item }), true);
+  assert.equal(update('item/started', { item: tool }), true);
+  assert.equal(update('item/agentMessage/delta', change), true);
+  assert.equal(update('item/agentMessage/delta', { ...change, turnId: 'past' }), false);
+  assert.equal(update('item/agentMessage/delta', { ...change, threadId: 'other' }), false);
+  assert.equal(update('item/started', { item }), false);
+  assert.deepEqual(messages().slice(-2), [
+    { role: 'assistant', kind: 'progress', text: '正在检查', streaming: true },
+    { role: 'assistant', kind: 'tool', status: 'inProgress', text: '正在协调子任务' },
+  ]);
+  const done = { ...item, text: '检查结束' };
+  assert.equal(update('item/completed', { item: done }), true);
+  assert.equal(update('item/completed', { item: { ...tool, status: 'interrupted' } }), true);
+  assert.equal(update('item/completed', { item: tool }), false);
+  assert.equal(update('item/agentMessage/delta', change), false);
+  assert.equal(update('item/completed', { item }), false);
+  assert.deepEqual(messages().map((m) => m.text), ['开始', '已保存', '检查结束', '协调子任务已中断']);
+  assert.ok(messages().every((m) => !m.streaming));
+});
+
+test('live projections drop private events, stop for hidden messages or input, and bound streaming text', () => {
+  const { update, messages } = workingConversation();
+  for (const item of [{ type: 'reasoning' }, { ...reply, phase: 'unknown' }, { type: 'hookPrompt' }]) {
+    assert.equal(update('item/started', { item: { ...item, id: 'hidden', text: 'private' } }), false);
+    assert.equal(update('item/agentMessage/delta', { itemId: 'hidden', delta: 'private' }), false);
+  }
+  const item = { ...reply, id: 'reply', text: 'x'.repeat(16383) };
+  assert.equal(update('item/started', { item }), true);
+  assert.equal(update('item/agentMessage/delta', { itemId: 'reply', delta: '🙂more' }), true);
+  assert.equal(update('item/agentMessage/delta', { itemId: 'reply', delta: 'again' }), false);
+  assert.deepEqual(messages(), [
+    { role: 'user', text: '开始' },
+    { role: 'assistant', text: item.text, streaming: true, truncated: true },
+  ]);
+  for (const extra of [{ questions: [{}] }, { moderation: { moderated: true } },
+    { moderation: { moderated: false, display: { mode: 'hide' } } }, { phase: 'unknown' }]) {
+    assert.equal(update('item/completed', { item: { ...item, ...extra } }), null);
+  }
 });

@@ -89,7 +89,7 @@ async function fixture(t) {
     assert.equal(state.panes[0].terminal_title_stripped, '任务 | project');
     return key;
   }
-  return { request, getKey, pane, native, codexClient, herdrClient, reads, terminals, controls, store: server.store };
+  return { base, server, request, getKey, pane, native, codexClient, herdrClient, reads, terminals, controls, store: server.store };
 }
 
 function assertTerminal(data) {
@@ -331,4 +331,94 @@ test('an active native read catches up on progress, keeping tool details local a
   assert.equal(done.messages.length, 7);
   assert.deepEqual(done.messages.at(-1), { role: 'assistant', text: '已完成' });
   assert.equal(terminals.length, 0);
+});
+
+const livePath = `${output}/live`;
+
+async function liveFixture(t) {
+  const fixtureData = await fixture(t);
+  const { base, getKey, native, codexClient } = fixtureData;
+  native.turns[0].id = 'turn';
+  const key = await getKey();
+  const readers = [];
+  codexClient.followConversation = async (marker, { cwd, signal, onChange }) => {
+    const send = (text) => onChange(() => ({ status: 'active', messages: [{ role: 'assistant', streaming: true, text }] }));
+    const closed = new Promise((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+    readers.push({ marker, cwd, signal, send, closed });
+    send('刚开始');
+    await closed;
+  };
+  const open = (token = 'owner-token') => fetch(base + livePath, {
+    headers: { authorization: `Bearer ${token}`, 'x-conversation-key': key }, signal: AbortSignal.timeout(6000),
+  });
+  return { ...fixtureData, key, readers, open };
+}
+
+test('only a keyed active native view offers live reading and the endpoint never returns terminal output', async (t) => {
+  const { request, open, key, pane, native, readers, terminals, codexClient } = await liveFixture(t);
+  await request(livePath, { key, auth: false, status: 401 });
+  await request(livePath, { status: 400 });
+  assertChanged(await request(livePath, { key: 'old', status: 409 }));
+  assert.equal((await request(auto, { key })).live, true);
+  assert.equal(readers.length, 0);
+  pane.agent_status = 'blocked';
+  assert.equal((await open()).status, 204);
+  assert.equal(readers.length, 0);
+  pane.agent_status = 'working';
+  codexClient.followConversation = async () => { throw new Error('private-rpc-error'); };
+  const fallback = await open();
+  assert.equal(fallback.status, 204);
+  assert.equal(await fallback.text(), '');
+  native.thread.status = { type: 'idle' };
+  native.turns[0].status = 'completed';
+  native.turns[0].items.push({ type: 'agentMessage', text: '结束' });
+  assert.equal((await request(auto, { key })).live, undefined);
+  assert.equal(terminals.length, 0);
+});
+
+for (const reason of ['pane replacement', 'blocked pane', 'logout']) {
+  test(`live output coalesces updates and withholds the next frame after ${reason}`, async (t) => {
+    const { server, pane, open, readers, herdrClient } = await liveFixture(t);
+    const { session } = server.auth.createSession();
+    const response = await open(session);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.match(response.headers.get('content-type'), /^application\/x-ndjson/);
+    const [reader] = readers;
+    assert.equal(reader.marker, prefix);
+    assert.equal(reader.cwd, pane.foreground_cwd);
+    const stream = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    const first = await stream.read();
+    assert.equal(JSON.parse(first.value).conversation.messages[0].text, '刚开始');
+    let checks = 0;
+    const snapshot = herdrClient.snapshot;
+    herdrClient.snapshot = async () => { checks++; return snapshot(); };
+    for (let i = 0; i < 100; i++) reader.send(`当前进度 ${i}`);
+    const line = (await stream.read()).value;
+    assert.equal(checks, 1);
+    assert.deepEqual(JSON.parse(line), {
+      pane_id: pane.pane_id,
+      conversation: { status: 'active', messages: [{ role: 'assistant', text: '当前进度 99', streaming: true }] },
+    });
+    if (reason === 'pane replacement') pane.terminal_id = 'replacement';
+    if (reason === 'blocked pane') pane.agent_status = 'blocked';
+    if (reason === 'logout') server.auth.logout(session);
+    reader.send('不应发出');
+    assert.equal((await stream.read()).done, true);
+    assert.equal(reader.signal.aborted, true);
+    assert.equal(server.codexFollowers.size, 0);
+    assert.equal(server.sseClients.size, 0);
+  });
+}
+
+test('disconnecting a phone or closing the server cancels its live Codex reader', { timeout: 6000 }, async (t) => {
+  const { open, readers, server } = await liveFixture(t);
+  const first = await open();
+  await first.body.cancel();
+  await readers[0].closed;
+  const second = await open();
+  assert.equal(second.status, 200);
+  await server.close();
+  assert.equal(readers[1].signal.aborted, true);
+  assert.equal(server.codexFollowers.size, 0);
 });

@@ -384,3 +384,24 @@ test('updates keep still-visible code and selection attached as the window advan
   assert.deepEqual([...container.children].slice(1).map((article) => article.textContent), ['命令执行完成', '正在执行命令', '完成']);
   assert.equal(container.querySelector('[data-role="user"]'), null);
 });
+
+test('a streaming reply only offers copy for complete code and restores it when the fence closes', (t) => {
+  const copied = [];
+  const copy = (code) => copied.push(code.textContent);
+  const container = render(t);
+  const text = '```sh\necho 1\n```\n\n```sh\necho 2';
+  const show = (change) => renderConversation(container, { messages: [
+    { role: 'assistant', streaming: true, text, ...change },
+  ] }, copy);
+  show();
+  assert.equal(container.querySelector('article').getAttribute('aria-label'), 'Codex（生成中）');
+  assert.equal(container.querySelector('.md-code-warning').textContent, '代码生成中');
+  assert.equal(container.querySelectorAll('button').length, 1);
+  container.querySelector('button').click();
+  show({ truncated: true });
+  assert.equal(container.querySelector('.md-code-warning').textContent, '代码已截断');
+  show({ text: `${text}\n\`\`\`` });
+  assert.equal(container.querySelectorAll('button').length, 2);
+  container.querySelectorAll('button')[1].click();
+  assert.deepEqual(copied, ['echo 1', 'echo 2']);
+});

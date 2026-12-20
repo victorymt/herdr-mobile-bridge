@@ -123,7 +123,7 @@ function page(t, { bootPending = false, signedIn = true, ownerSession = false, i
     let started;
     const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
     const received = new Promise((yes) => { started = yes; });
-    const item = { path, promise, honorAbort, reject, started, respond: (body, status) => resolve(reply(body, status)) };
+    const item = { path, promise, honorAbort, reject, started, resolve, respond: (body, status) => resolve(reply(body, status)) };
     item.waitForRequest = async () => {
       let timer;
       try {
@@ -721,6 +721,180 @@ test('live progress and tool updates preserve selected content and remain distin
   assert.equal(messages.lastElementChild.textContent, '已完成');
   assert.equal(announcer.textContent, '已加载 4 条 Codex 消息');
   assert.doesNotMatch(JSON.stringify(ui.window.localStorage), /命令执行|正在 \*\*检查/);
+});
+
+const livePath = `${codexPath}/live`;
+const liveFrame = (text) => `${JSON.stringify({ pane_id: 'pane-a', conversation: { status: 'active', messages: [
+  { role: 'user', text: '先检查' }, { role: 'assistant', kind: 'progress', streaming: true, text },
+] } })}\n`;
+
+async function livePage(t) {
+  const snapshot = codexState();
+  const ui = timedPage(t, { initialState: snapshot, bootPending: true, beforeBoot(window) {
+    Object.assign(window, { TextDecoder, ReadableStream });
+  } });
+  const output = ui.hold(codexPath);
+  const live = ui.hold(livePath);
+  ui.boot.respond(snapshot);
+  await output.waitForRequest();
+  output.respond({ ...codexOutput('原有消息'), live: true });
+  await live.waitForRequest();
+  const { signal } = live.request.options;
+  function start() {
+    let stream;
+    const body = new ReadableStream({ start(controller) { stream = controller; } });
+    live.resolve(new Response(body, { headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8' } }));
+    return {
+      send: (chunk) => stream.enqueue(typeof chunk === 'string' ? new TextEncoder().encode(chunk) : chunk),
+      close: () => stream.close(),
+    };
+  }
+  return { ...ui, signal, live, start, messages: ui.$('conversation-messages') };
+}
+
+test('a live read handles split UTF-8, heartbeats and batched snapshots until the final ordinary read', async (t) => {
+  const ui = await livePage(t);
+  const { url, options } = ui.live.request;
+  assert.equal(url.search, '');
+  assert.equal(options.credentials, 'include');
+  assert.equal(options.headers.Accept, 'application/x-ndjson');
+  assert.equal(options.headers['X-Conversation-Key'], 'thread-a');
+  assert.equal(ui.hasDelay(3000), false);
+  assert.equal(ui.$('output-refresh').disabled, false);
+  const { send, close } = ui.start();
+  const frame = new TextEncoder().encode(liveFrame('检查 **中文🙂**'));
+  const split = frame.indexOf(0xf0) + 1;
+  send(frame.slice(0, split));
+  await tick();
+  assert.match(ui.messages.textContent, /原有消息/);
+  send(frame.slice(split));
+  await tick();
+  assert.equal(ui.messages.querySelector('strong').textContent, '中文🙂');
+  assert.equal(ui.$('conversation-progress').hidden, false);
+  ui.streams.at(-1).emit('pane_output_changed', { context: { pane_id: 'pane-a' } });
+  ui.fire(280);
+  ui.fire(420);
+  await tick();
+  assert.equal(ui.signal.aborted, false);
+  assert.equal(ui.requests.filter(({ path }) => path === codexPath).length, 1);
+  send(`\n${liveFrame('中间')}\r\n${liveFrame('新的结果')}\n`);
+  await tick();
+  assert.match(ui.messages.textContent, /新的结果/);
+  assert.doesNotMatch(ui.messages.textContent, /中间|中文|原有/);
+  assert.doesNotMatch(JSON.stringify(ui.window.localStorage), /新的结果|thread-a/);
+  const final = ui.hold(codexPath);
+  close();
+  await final.waitForRequest();
+  final.respond(codexOutput('最终回复', 'idle'));
+  await tick();
+  assert.match(ui.messages.textContent, /最终回复/);
+  assert.equal(ui.$('conversation-progress').hidden, true);
+  assert.equal(ui.hasDelay(10000), true);
+});
+
+test('a short stream ending immediately cannot cause a reconnect loop while the turn stays active', async (t) => {
+  const ui = await livePage(t);
+  const { send, close } = ui.start();
+  const next = ui.hold(codexPath);
+  send(liveFrame('继续生成'));
+  close();
+  await next.waitForRequest();
+  next.respond({ ...codexOutput('仍在运行'), live: true });
+  await tick();
+  assert.equal(ui.requests.filter(({ path }) => path === livePath).length, 1);
+  assert.equal(ui.hasDelay(3000), true);
+});
+
+for (const [name, fail] of [
+  ['no stream', (ui) => ui.live.respond({}, 204)],
+  ['proxy failure', (ui) => ui.live.respond({}, 502)],
+  ['no frames', (ui) => { const stream = ui.start(); stream.send('\n'); stream.close(); }],
+  ['headers timeout', (ui) => ui.fire(10000)],
+  ['heartbeat timeout', async (ui) => { ui.start().send('\n'); await tick(); ui.fire(10000); }],
+  ['malformed line', (ui) => ui.start().send('{bad}\n')],
+  ['oversize line', (ui) => ui.start().send('a'.repeat(512 * 1024 + 1))],
+  ['wrong pane', (ui) => ui.start().send(liveFrame('无关').replace('pane-a', 'pane-b'))],
+]) {
+  test(`a live read with ${name} keeps the last snapshot and resumes polling`, async (t) => {
+    const ui = await livePage(t);
+    await fail(ui);
+    await tick();
+    assert.equal(ui.signal.aborted, true);
+    assert.equal(ui.hasDelay(10000), false);
+    assert.equal(ui.hasDelay(3000), true);
+    assert.match(ui.messages.textContent, /原有消息/);
+    assert.equal(ui.requests.filter(({ path }) => path === codexPath).length, 1);
+    const retry = ui.hold(codexPath);
+    ui.fire(3000);
+    retry.respond(codexOutput('继续轮询'));
+    await tick();
+    assert.match(ui.messages.textContent, /继续轮询/);
+  });
+}
+
+for (const [name, stop] of [
+  ['pausing', (ui) => ui.click('output-follow')],
+  ['clearing', (ui) => ui.click('clear-output')],
+  ['manual refresh', (ui) => ui.click('output-refresh')],
+  ['the keypad', (ui) => ui.click('input-tools-toggle')],
+  ['another pane', (ui) => ui.selectPane('pane-b')],
+  ['going offline', (ui) => ui.connectivity(false)],
+  ['the background', (ui) => {
+    Object.defineProperty(ui.window.document, 'hidden', { value: true });
+    ui.window.document.dispatchEvent(new ui.window.Event('visibilitychange'));
+  }],
+  ['page exit', (ui) => ui.window.dispatchEvent(new ui.window.Event('pagehide'))],
+  ['logout', (ui) => ui.click('logout-button')],
+]) {
+  test(`${name} cancels live output and rejects queued frames`, async (t) => {
+    const ui = await livePage(t);
+    const { send } = ui.start();
+    send(liveFrame('当前进度'));
+    await tick();
+    assert.match(ui.messages.textContent, /当前进度/);
+    send(liveFrame('过期进度'));
+    stop(ui);
+    await tick();
+    assert.equal(ui.signal.aborted, true);
+    assert.doesNotMatch(ui.messages.textContent, /过期进度/);
+  });
+}
+
+test('an expired live session clears the page, but a late failure from a previous thread is ignored', async (t) => {
+  const ui = await livePage(t);
+  const next = ui.hold(codexPath);
+  const current = ui.hold(livePath);
+  ui.setState(codexState('thread-b'));
+  ui.click('refresh-button');
+  await next.waitForRequest();
+  assert.equal(ui.signal.aborted, true);
+  next.respond({ ...codexOutput('第二个对话'), live: true });
+  await current.waitForRequest();
+  assert.equal(current.request.options.headers['X-Conversation-Key'], 'thread-b');
+  ui.live.respond({}, 401);
+  await tick();
+  assert.match(ui.messages.textContent, /第二个对话/);
+  current.respond({}, 401);
+  await tick();
+  assert.equal(ui.messages.textContent, '');
+  assert.equal(ui.$('login-screen').hidden, false);
+  assert.equal(ui.hasDelay(3000), false);
+});
+
+test('a 409 on opening the live stream clears stale messages and rechecks the reply target', async (t) => {
+  const ui = await livePage(t);
+  const stateRead = ui.hold('/api/state');
+  ui.live.respond({ error: { code: 'conversation_changed' } }, 409);
+  await stateRead.waitForRequest();
+  assert.equal(ui.messages.textContent, '');
+  assert.equal(ui.$('reply-button').disabled, true);
+  const next = ui.hold(codexPath);
+  stateRead.respond(codexState('thread-b'));
+  await next.waitForRequest();
+  assert.equal(next.request.options.headers['X-Conversation-Key'], 'thread-b');
+  next.respond(codexOutput('新内容'));
+  await tick();
+  assert.match(ui.messages.textContent, /新内容/);
 });
 
 test('Markdown touch actions track available width after rendering, rotation and font changes', async (t) => {

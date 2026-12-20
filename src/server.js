@@ -54,6 +54,9 @@ const MAX_SSE_PENDING = 512;
 const MAX_SSE_QUEUE = 512;
 const MAX_CONTROL_IN_FLIGHT = 32;
 const MAX_CODEX_READS = 8;
+const MAX_CODEX_FOLLOWERS = 8;
+const LIVE_UPDATE_MS = 150;
+const LIVE_HEARTBEAT_MS = 3000;
 const MAX_STATIC_BYTES = 2 * 1024 * 1024;
 const MAX_DISCOVERY_QR_CODES = 8;
 const MAX_DISCOVERY_QR_URL_BYTES = 512;
@@ -642,6 +645,7 @@ export class BridgeServer {
     this.codexClient = options.codexClient ?? new CodexClient();
     this.conversationSecret = randomBytes(32);
     this.codexReads = 0;
+    this.codexFollowers = new Set();
     this.networkInterfaces = options.networkInterfaces || networkInterfaces;
     // `loadConfig()` exposes canonical push-policy names. Keep historical
     // aliases usable for embedders constructing BridgeServer directly, while
@@ -936,6 +940,7 @@ export class BridgeServer {
 
   async close() {
     this.unsubscribeStateInvalidation?.();
+    for (const controller of this.codexFollowers) controller.abort();
     for (const client of [...this.sseClients]) {
       try {
         client.cleanup();
@@ -1168,9 +1173,10 @@ export class BridgeServer {
       await this.handleStream(req, res, url);
       return;
     }
-    const outputMatch = /^\/api\/panes\/([^/]+)\/output$/.exec(pathname);
+    const outputMatch = /^\/api\/panes\/([^/]+)\/output(\/live)?$/.exec(pathname);
     if (outputMatch) {
       if (req.method !== 'GET') return this.methodNotAllowed(res, ['GET']);
+      if (outputMatch[2]) return this.handleLiveOutput(req, res, url, outputMatch[1]);
       await this.handleOutput(req, res, url, outputMatch[1]);
       return;
     }
@@ -1542,7 +1548,11 @@ export class BridgeServer {
       const result = await this.codexClient.readConversation(binding.marker, {
         cwd: binding.cwd, signal: controller.signal,
       });
-      return mobileConversation(result, binding);
+      const conversation = mobileConversation(result, binding);
+      if (!conversation) return null;
+      const live = conversation.status === 'active' && typeof this.codexClient.followConversation === 'function'
+        && typeof result.turns[0].id === 'string' && result.turns[0].id.length > 0;
+      return live ? { conversation, live } : { conversation };
     } catch {
       // No daemon, unsupported protocol, empty thread, or ambiguous match.
       // Never forward RPC errors or metadata to the phone or bridge logs.
@@ -1550,6 +1560,96 @@ export class BridgeServer {
     } finally {
       this.codexReads--;
       res.off('close', abort);
+    }
+  }
+
+  async handleLiveOutput(req, res, url, encodedPaneId) {
+    if (rejectUnexpectedBody(req, res)) return;
+    const paneId = decodeSegment(encodedPaneId);
+    if (!paneId) return writeError(res, 400, 'invalid_pane_id', 'invalid pane id');
+    const key = req.headers?.['x-conversation-key'];
+    if (!key) return writeError(res, 400, 'conversation_required', 'conversation key required');
+    const binding = await this.verifyConversation(paneId, key);
+    if (res.destroyed) return;
+    if (binding.blocked || typeof this.codexClient.followConversation !== 'function'
+        || this.codexFollowers.size >= MAX_CODEX_FOLLOWERS || !this.auth.authenticate(req, url).ok) {
+      res.writeHead(204, { 'cache-control': 'no-store' });
+      return res.end();
+    }
+
+    // The body belongs exclusively to this reader. Never put it into the
+    // shared event stream, its replay queue, or the cached pane snapshot.
+    const controller = new AbortController();
+    const { signal } = controller;
+    const stop = () => controller.abort();
+    res.once('close', stop);
+    this.codexFollowers.add(controller);
+    let timer;
+    let flushing = false;
+    let pending;
+    let lastWrite = 0;
+    const schedule = () => {
+      if (signal.aborted || flushing) return;
+      clearTimeout(timer);
+      if (res.writableNeedDrain) {
+        res.off('drain', schedule);
+        res.once('drain', schedule);
+        timer = setTimeout(stop, LIVE_HEARTBEAT_MS);
+        return;
+      }
+      const delay = pending ? LIVE_UPDATE_MS : LIVE_HEARTBEAT_MS;
+      timer = setTimeout(flush, Math.max(0, lastWrite + delay - Date.now()));
+    };
+    const flush = async () => {
+      if (signal.aborted) return;
+      flushing = true;
+      try {
+        const current = await this.verifyConversation(paneId, key);
+        if (signal.aborted || current.blocked || !this.auth.authenticate(req, url).ok) return stop();
+        // Coalesce tokens during verification. Only one snapshot may wait
+        // behind a slow socket and every write rechecks the current pane.
+        let line = '\n';
+        if (pending) {
+          const conversation = pending();
+          pending = null;
+          if (!conversation || conversation.status !== 'active') return stop();
+          line = `${JSON.stringify({ pane_id: paneId, conversation })}\n`;
+        }
+        if (!res.headersSent) res.writeHead(200, {
+          'content-type': 'application/x-ndjson; charset=utf-8',
+          'cache-control': 'no-store', 'x-accel-buffering': 'no',
+        });
+        res.write(line);
+        lastWrite = Date.now();
+      } catch {
+        stop();
+      } finally {
+        flushing = false;
+        schedule();
+      }
+    };
+    try {
+      await this.codexClient.followConversation(binding.marker, {
+        cwd: binding.cwd, signal,
+        onChange: (read) => {
+          const scheduled = Boolean(pending);
+          pending = read;
+          if (!scheduled) schedule();
+        },
+      });
+    } catch {
+      // Unsupported subscription, disconnect, or an invalidated binding.
+      // An empty response lets the phone fall back to normal snapshot reads.
+    } finally {
+      stop();
+      clearTimeout(timer);
+      res.off('close', stop);
+      res.off('drain', schedule);
+      this.codexFollowers.delete(controller);
+      if (!res.destroyed && !res.writableEnded) {
+        if (!res.headersSent) res.writeHead(204, { 'cache-control': 'no-store' });
+        res.end();
+      }
     }
   }
 
@@ -1578,10 +1678,10 @@ export class BridgeServer {
     if (key !== undefined) {
       const binding = await this.verifyConversation(paneId, key);
       if (url.searchParams.get('view') === 'auto' && !binding.blocked) {
-        const conversation = await this.readCodex(binding, res);
+        const native = await this.readCodex(binding, res);
         if (res.destroyed) return;
         const current = await this.verifyConversation(paneId, key);
-        if (conversation && !current.blocked) return writeJson(res, 200, { ok: true, pane_id: paneId, conversation });
+        if (native && !current.blocked) return writeJson(res, 200, { ok: true, pane_id: paneId, ...native });
       }
     }
     if (res.destroyed) return;

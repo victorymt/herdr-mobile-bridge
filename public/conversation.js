@@ -1,5 +1,5 @@
-import { lexer, Tokenizer } from './marked.js?v=42';
-import { colorCode } from './code-color.js?v=42';
+import { lexer, Tokenizer } from './marked.js?v=43';
+import { colorCode } from './code-color.js?v=43';
 
 function cellCount(line, tableContent) {
   // Mask escaped pipes and paired backslashes. Only discard outer cells
@@ -155,7 +155,7 @@ function codeBlock(parent, { lang, text }, { onCopyCode, highlights, incomplete 
   const code = child(region(block, 'pre', '代码'), 'code');
   colorCode(code, text, language, highlights);
   if (incomplete) {
-    child(bar, 'span', 'md-code-warning').textContent = '代码已截断';
+    child(bar, 'span', 'md-code-warning').textContent = incomplete;
   } else if (onCopyCode && text) {
     const button = child(bar, 'button', 'text-button');
     button.type = 'button';
@@ -166,7 +166,7 @@ function codeBlock(parent, { lang, text }, { onCopyCode, highlights, incomplete 
   return code.childElementCount;
 }
 
-function renderReply(article, { text, truncated }, onCopyCode) {
+function renderReply(article, { text, truncated, streaming }, onCopyCode) {
   // Optional color spans must never exhaust the budget for Markdown structure.
   let remaining = 2048;
   let highlights = 2048;
@@ -194,7 +194,9 @@ function renderReply(article, { text, truncated }, onCopyCode) {
         case 'code':
           remaining -= 5; // Toolbar, language, button, pre and code.
           if (remaining < 0) throw new RangeError('Markdown code size');
-          highlights -= codeBlock(parent, token, { onCopyCode, highlights, incomplete: token === partial });
+          highlights -= codeBlock(parent, token, {
+            onCopyCode, highlights, incomplete: token === partial && (truncated ? '代码已截断' : '代码生成中'),
+          });
           break;
         case 'list': {
           const list = child(parent, token.ordered ? 'ol' : 'ul');
@@ -264,7 +266,7 @@ function renderReply(article, { text, truncated }, onCopyCode) {
 
   try {
     const tokens = lexer(text, { gfm: true, tokenizer: new ReplyTokenizer() });
-    if (truncated) partial = incompleteCode(tokens);
+    if (truncated || streaming) partial = incompleteCode(tokens);
     render(article, tokens);
     if (!article.hasChildNodes()) child(article, 'p').textContent = text;
   } catch {
@@ -274,10 +276,11 @@ function renderReply(article, { text, truncated }, onCopyCode) {
   }
 }
 
-export function messageLabel({ role, kind }) {
+export function messageLabel({ role, kind, streaming }) {
   if (role === 'user') return '你';
   if (kind === 'tool') return '工具状态';
-  return kind === 'progress' ? 'Codex 进度' : 'Codex';
+  const label = kind === 'progress' ? 'Codex 进度' : 'Codex';
+  return streaming ? `${label}（生成中）` : label;
 }
 
 function renderMessage(document, message, onCopyCode) {
@@ -288,7 +291,7 @@ function renderMessage(document, message, onCopyCode) {
   if (role === 'user') article.textContent = text;
   else if (kind === 'tool') {
     article.dataset.kind = 'tool';
-    if (['inProgress', 'completed', 'failed', 'declined'].includes(status)) article.dataset.status = status;
+    if (['inProgress', 'completed', 'failed', 'declined', 'interrupted'].includes(status)) article.dataset.status = status;
     article.textContent = text;
   } else {
     renderReply(article, message, onCopyCode);

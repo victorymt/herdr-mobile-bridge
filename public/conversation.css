@@ -48,6 +48,7 @@
 #conversation-messages [data-kind="tool"][data-status="inProgress"] { color: var(--working); }
 #conversation-messages [data-kind="tool"][data-status="completed"]::before { background: var(--success); }
 #conversation-messages [data-kind="tool"][data-status="failed"] { color: var(--danger); }
+#conversation-messages [data-kind="tool"][data-status="interrupted"],
 #conversation-messages [data-kind="tool"][data-status="declined"] { color: var(--warning); }
 #conversation-messages [data-kind="tool"] + [data-kind="tool"] { margin-top: 4px; }
 #conversation-messages [data-role="user"] {

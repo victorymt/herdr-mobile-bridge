@@ -278,3 +278,120 @@ test('only the newest matching turn is read in detail, with no duplicate history
     await assert.rejects(client.readConversation(THIRD), { code: 'codex_protocol' });
   }
 });
+
+const activeThread = { ...thread(THIRD), status: { type: 'active', activeFlags: [] } };
+const question = { type: 'userMessage', id: 'question', content: [{ type: 'text', text: '任务' }] };
+const progress = { type: 'agentMessage', id: 'progress', phase: 'commentary', text: '检查' };
+const liveItem = (method, params) => ({ method, params: { threadId: THIRD, turnId: 'now', ...params } });
+
+function liveDaemon(t, intercept) {
+  return mockDaemon(t, (message, socket) => {
+    const { id, method, params } = message;
+    const send = (frame) => socket.send(JSON.stringify(frame));
+    if (intercept?.(message, send)) return true;
+    if (method === 'thread/read' || method === 'thread/resume') send({ id, result: { thread: activeThread } });
+    else if (method === 'thread/turns/list') {
+      const turn = { id: 'now', status: 'inProgress', itemsView: params.itemsView, items: [question] };
+      send({ id, result: { data: [turn] } });
+    } else return false;
+    return true;
+  });
+}
+
+test('joining an active thread buffers early events and only updates the selected turn until completion', async (t) => {
+  let notify;
+  const { socketPath, connections } = await liveDaemon(t, ({ method }, send) => {
+    if (method === 'thread/resume') {
+      notify = send;
+      send(liveItem('item/started', { item: progress }));
+      send(liveItem('item/agentMessage/delta', { itemId: progress.id, delta: '中' }));
+    }
+  });
+  const frames = [];
+  const controller = new AbortController();
+  await new CodexClient({ socketPath }).followConversation(THIRD.slice(0, 29), {
+    cwd: CWD, signal: controller.signal,
+    onChange(read) {
+      frames.push(read());
+      if (frames.length !== 1) return;
+      notify(liveItem('item/completed', { threadId: FIRST, item: { ...progress, text: 'private' } }));
+      notify(liveItem('item/completed', { turnId: 'old', item: { ...progress, text: 'private' } }));
+      notify(liveItem('item/completed', { item: { ...progress, text: '检查完成' } }));
+      notify(liveItem('turn/completed', { turn: { id: 'now' } }));
+      notify(liveItem('item/started', { item: { ...progress, id: 'late', text: 'private' } }));
+    },
+  });
+  assert.deepEqual(frames.map((frame) => frame.messages.at(-1)), [
+    { role: 'assistant', kind: 'progress', text: '检查中', streaming: true },
+    { role: 'assistant', kind: 'progress', text: '检查完成' },
+  ]);
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+  const { messages } = connections[0];
+  assert.deepEqual(messages.map((m) => m.method), [
+    'initialize', 'initialized', 'thread/loaded/list', 'thread/read', 'thread/resume', 'thread/turns/list', 'thread/turns/list',
+  ]);
+  assert.deepEqual(messages[4].params, { threadId: THIRD, excludeTurns: true });
+});
+
+test('a live reader neither joins idle, mismatched or blocked threads nor answers server requests', async (t) => {
+  let before;
+  let after;
+  let prompt;
+  const { socketPath, connections } = await liveDaemon(t, ({ method, id }, send) => {
+    if (method === 'thread/read') send({ id, result: { thread: before } });
+    else if (method === 'thread/resume') {
+      if (prompt) send({ id, ...liveItem('item/commandExecution/requestApproval', {}) });
+      send({ id, result: { thread: after } });
+    } else return;
+    return true;
+  });
+  const client = new CodexClient({ socketPath });
+  const frames = [];
+  const follow = () => client.followConversation(THIRD, { cwd: CWD, onChange: (read) => frames.push(read()) });
+  for (before of [thread(THIRD), { ...activeThread, cwd: '/elsewhere' },
+    { ...activeThread, status: { type: 'active', activeFlags: ['waitingOnApproval'] } }]) {
+    if (before.status.type === 'idle') await follow();
+    else await assert.rejects(follow(), { code: 'codex_protocol' });
+    assert.equal(connections.at(-1).messages.at(-1).method, 'thread/read');
+  }
+  before = activeThread;
+  after = { ...activeThread, id: FIRST };
+  await assert.rejects(follow(), { code: 'codex_protocol' });
+  after = activeThread;
+  prompt = true;
+  await follow();
+  assert.equal(connections.at(-1).messages.at(-1).method, 'thread/resume');
+  assert.deepEqual(frames, []);
+});
+
+test('an oversized detail frame only retries once with a fresh identity check and live summary', async (t) => {
+  const { socketPath, connections } = await liveDaemon(t, ({ method, id, params }, send) => {
+    if (method === 'thread/resume') send(liveItem('item/started', { item: progress }));
+    if (params?.itemsView !== 'full') return;
+    send({ id, result: { private: 'x'.repeat(2048) } });
+    return true;
+  });
+  const controller = new AbortController();
+  let frame;
+  const result = new CodexClient({ socketPath, maxPayloadBytes: 1024 }).followConversation(THIRD, {
+    signal: controller.signal, cwd: CWD, onChange(read) { frame = read(); controller.abort(); },
+  });
+  await assert.rejects(result, { name: 'AbortError' });
+  assert.equal(connections.length, 2);
+  assert.equal(connections[1].messages.at(-1).params.itemsView, 'summary');
+  assert.equal(connections[1].messages[2].method, 'thread/loaded/list');
+  assert.deepEqual(frame.messages.map((m) => m.text), ['任务', '检查']);
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+});
+
+test('a silent upstream is rechecked for completion even if the last event was lost', { timeout: 8000 }, async (t) => {
+  let active = true;
+  const { socketPath, connections } = await liveDaemon(t, ({ id, method }, send) => {
+    if (method !== 'thread/read' || active) return;
+    send({ id, result: { thread: thread(THIRD) } });
+    return true;
+  });
+  await new CodexClient({ socketPath }).followConversation(THIRD, { cwd: CWD, onChange() { active = false; } });
+  assert.equal(connections.length, 1);
+  assert.deepEqual(connections[0].messages.slice(-2).map((m) => m.method), ['thread/loaded/list', 'thread/read']);
+});

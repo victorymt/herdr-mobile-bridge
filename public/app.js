@@ -1,7 +1,7 @@
 import { parseDeepLink } from './deep-link.js';
-import { ansiToText, renderAnsi } from './ansi.js?v=42';
-import { messageLabel, renderConversation } from './conversation.js?v=42';
-import { setupDrawerSwipe, setupPanels, setupTheme, setupViewport } from './shell.js?v=42';
+import { ansiToText, renderAnsi } from './ansi.js?v=43';
+import { messageLabel, renderConversation } from './conversation.js?v=43';
+import { setupDrawerSwipe, setupPanels, setupTheme, setupViewport } from './shell.js?v=43';
 
 const $ = (id) => document.getElementById(id);
 const OUTPUT_VIEW_KEY = 'herdr-mobile-bridge:output-view';
@@ -1032,7 +1032,7 @@ function scheduleStateRefresh(delay = STATE_DEBOUNCE_MS) {
 
 function canFollowOutput(paneId) {
   return paneId && paneId === model.selectedPane && model.authenticated && model.connected
-    && !document.hidden && !model.outputPaused && !model.outputLoading
+    && !document.hidden && !model.outputPaused && !model.outputController
     && model.panes.some((pane) => pane.pane_id === paneId);
 }
 
@@ -1256,7 +1256,113 @@ async function focusWorkspace(id) {
   finally { if (generation === model.sessionGeneration) { model.focusBusy = false; renderFocus(); } }
 }
 
-async function loadPaneOutput({ quiet = false } = {}) {
+function validConversation(conversation) {
+  const messages = conversation?.messages;
+  return Array.isArray(messages) && messages.length > 0 && messages.length <= 32
+    && messages.every((message) => ['user', 'assistant'].includes(message?.role)
+      && typeof message.text === 'string' && message.text.length <= 16 * 1024 && message.text.trim());
+}
+
+function setConversation(conversation) {
+  model.conversation = conversation;
+  model.terminalVerified = false;
+  model.output = '';
+  model.outputPlain = conversation.messages.map((message) =>
+    `${messageLabel(message)}\n${message.text}${message.truncated ? '\n（消息已截断）' : ''}`).join('\n\n');
+}
+
+// Each line is a replacement snapshot. A proxy may split UTF-8 characters or
+// batch multiple lines. Keep only the last complete snapshot per network read.
+async function readLiveOutput(reader, id, signal, resetTimeout) {
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let pending = '';
+  let received = false;
+  while (!signal.aborted) {
+    const { value, done } = await reader.read();
+    if (signal.aborted) return false;
+    if (done) return received && !pending && !decoder.decode();
+    let latest;
+    for (let start = 0; start < value.length;) {
+      const end = value.indexOf(10, start);
+      const bytes = value.subarray(start, end < 0 ? value.length : end);
+      // Even fully escaped, 64 Ki characters of message text fit this bound.
+      if (pending.length + bytes.length > 512 * 1024) return false;
+      pending += decoder.decode(bytes, { stream: end < 0 });
+      if (end < 0) break;
+      start = end + 1;
+      resetTimeout();
+      if (pending.trim()) {
+        const frame = JSON.parse(pending);
+        if (frame.pane_id !== id || frame.conversation?.status !== 'active'
+            || !validConversation(frame.conversation)) return false;
+        latest = frame.conversation;
+      }
+      pending = '';
+    }
+    if (latest) {
+      setConversation(latest);
+      model.outputReadAt = Date.now();
+      renderOutput();
+      received = true;
+    }
+  }
+  return false;
+}
+
+async function followLiveOutput(pane) {
+  const id = pane.pane_id;
+  const controller = new AbortController();
+  const { signal } = controller;
+  // The live request occupies the same slot as a snapshot, but keeps the
+  // manual refresh button available. Selection changes abort both kinds.
+  model.outputController = controller;
+  const started = performance.now();
+  let reader;
+  let timeout;
+  let finished = false;
+  function resetTimeout() {
+    clearTimeout(timeout);
+    timeout = setTimeout(() => {
+      if (signal.aborted) return;
+      invalidateOutputRequest();
+      scheduleOutputRefresh(id, 3000);
+    }, 10_000);
+  }
+  signal.addEventListener('abort', () => {
+    clearTimeout(timeout);
+    reader?.cancel().catch(() => {});
+  }, { once: true });
+  resetTimeout();
+  try {
+    const response = await fetch(`/api/panes/${encodeURIComponent(id)}/output/live`, {
+      method: 'GET', signal, credentials: 'include', cache: 'no-store',
+      headers: { Accept: 'application/x-ndjson', 'X-Conversation-Key': pane.conversation_key },
+    });
+    if (signal.aborted) return;
+    if (!response.ok) await responseJson(response);
+    if (response.status !== 200 || !response.body?.getReader
+        || response.headers.get('content-type')?.split(';')[0].trim() !== 'application/x-ndjson') return;
+    reader = response.body.getReader();
+    resetTimeout();
+    finished = await readLiveOutput(reader, id, signal, resetTimeout);
+  } catch (error) {
+    if (signal.aborted || handleExpiredSession(error)) return;
+    if (error.status === 409) recheckMissingTask(error, pane);
+  } finally {
+    if (!signal.aborted) {
+      model.outputController = null;
+      controller.abort();
+      // Fetch the authoritative result on clean EOF. A server that immediately
+      // closes every stream must not cause an endless reconnect loop.
+      if (finished && canFollowOutput(id)) {
+        void loadPaneOutput({ quiet: true, allowLive: performance.now() - started >= 1000 });
+      } else scheduleOutputRefresh(id, 3000);
+    }
+  }
+}
+
+async function loadPaneOutput({ quiet = false, allowLive = true } = {}) {
+  let live = false;
   const id = model.selectedPane;
   const pane = selectedTask();
   if (!model.authenticated || !model.connected || !pane) return false;
@@ -1280,13 +1386,10 @@ async function loadPaneOutput({ quiet = false } = {}) {
     });
     if (requestId !== model.outputRequest) return false;
     const conversation = auto && data.pane_id === id && data.conversation;
-    if (Array.isArray(conversation?.messages) && conversation.messages.length
-        && conversation.messages.every((message) => ['user', 'assistant'].includes(message?.role)
-          && typeof message.text === 'string' && message.text.trim())) {
-      model.conversation = conversation;
-      model.output = '';
-      model.outputPlain = conversation.messages.map((message) =>
-        `${messageLabel(message)}\n${message.text}${message.truncated ? '\n（消息已截断）' : ''}`).join('\n\n');
+    if (validConversation(conversation)) {
+      setConversation(conversation);
+      live = allowLive && data.live === true && conversation.status === 'active'
+        && typeof TextDecoder === 'function' && typeof ReadableStream === 'function';
     } else {
       model.conversation = null;
       model.output = String(data.output ?? data.text ?? data.read?.text ?? '');
@@ -1313,7 +1416,8 @@ async function loadPaneOutput({ quiet = false } = {}) {
       renderOutput();
       if (firstRead && model.outputPaused && !$('terminal-keys').hidden) scrollToLatest();
       const status = model.conversation?.status || taskStatus(selectedTask());
-      scheduleOutputRefresh(id, model.outputError ? 15_000 : ['done', 'idle'].includes(status) ? 10_000 : 3_000);
+      if (live && canFollowOutput(id)) void followLiveOutput(pane);
+      else scheduleOutputRefresh(id, model.outputError ? 15_000 : ['done', 'idle'].includes(status) ? 10_000 : 3_000);
       // An unmarked or blocked pane can become readable without an event.
       if (pane.agent === 'codex' && (!pane.conversation_key || taskStatus(selectedTask()) === 'blocked')
           && Date.now() - model.lastSyncAt > 15_000) scheduleStateRefresh();
@@ -1732,6 +1836,12 @@ function setupOutputScrolling() {
 }
 
 function setupConnectivityListeners() {
+  window.addEventListener('pagehide', invalidateOutputRequest);
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted && model.authenticated && !document.hidden && navigator.onLine !== false) {
+      revalidateState('正在同步最新状态…');
+    }
+  });
   window.addEventListener('online', () => {
     restartPushStatus();
     if (!model.authenticated) {

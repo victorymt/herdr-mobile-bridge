@@ -93,6 +93,7 @@ function toolMessage(item) {
     case 'inProgress': text = `正在${label}`; break;
     case 'completed': text = `${label}完成`; break;
     case 'failed': text = `${label}失败`; break;
+    case 'interrupted': text = `${label}已中断`; break;
     case 'declined': text = `已拒绝${label}`; break;
     default: return null;
   }
@@ -117,7 +118,7 @@ function projectItem(item, detailed) {
 
 // Project only the text fields we display. Work backwards to budget for the
 // newest messages first, then restore both turn order and item order.
-export function mobileConversation({ thread, turns, latest }, { marker, cwd }) {
+export function mobileConversation({ thread, turns, latest }, { marker, cwd }, streaming) {
   if (typeof thread?.id !== 'string' || !THREAD_ID.test(thread.id) || !thread.id.startsWith(marker)
       || !matchesThread(thread, thread.id, cwd)
       || !Array.isArray(turns) || !turns.length || turns.length > TURN_LIMIT) return null;
@@ -141,6 +142,7 @@ export function mobileConversation({ thread, turns, latest }, { marker, cwd }) {
     for (let i = items.length - 1; i >= 0 && remaining > 0 && messages.length < 32; i--) {
       const message = projectItem(items[i], detailed);
       if (!message?.text.trim()) continue;
+      if (detailed && streaming?.has(items[i])) message.streaming = true;
       // Repeated tool updates must not crowd out the question and progress.
       if (message.kind === 'tool') {
         if (!toolBudget) continue;
@@ -161,4 +163,66 @@ export function mobileConversation({ thread, turns, latest }, { marker, cwd }) {
     }
   }
   return { status, messages: messages.reverse() };
+}
+
+// A live view exists only for the lifetime of one authenticated reader. Keep
+// persisted items in order and update their positions when a tool completes.
+export function liveConversation(snapshot, binding) {
+  const { thread, turns } = snapshot;
+  if (thread?.status?.type !== 'active' || typeof turns?.[0]?.id !== 'string' || !turns[0].id
+      || !mobileConversation(snapshot, binding)) return null;
+  const base = snapshot.latest || turns[0];
+  const latest = { id: base.id, status: 'inProgress', itemsView: 'full', items: [...base.items] };
+  const positions = new Map(latest.items.map((item, index) => [item?.id, index]));
+  const streaming = new Set();
+  const read = () => mobileConversation({ thread, turns, latest }, binding, streaming);
+
+  function update({ method, params }) {
+    if (params?.threadId !== thread.id || params.turnId !== latest.id) return false;
+    const start = method === 'item/started';
+    const delta = method === 'item/agentMessage/delta';
+    if (!start && !delta && method !== 'item/completed') return false;
+    const item = params.item;
+    const id = delta ? params.itemId : item?.id;
+    if (typeof id !== 'string' || !id || id.length > 256) return false;
+    const index = positions.get(id);
+    const previous = latest.items[index];
+    if (delta) {
+      // A join replays item/started with the text generated so far. Never
+      // present an orphaned suffix as a full answer or extend a settled item.
+      if (!streaming.has(previous) || typeof params.delta !== 'string' || !params.delta
+          || previous.text.length > 16384) return false;
+      previous.text = (previous.text + params.delta).slice(0, 16385);
+      return true;
+    }
+    if (item.type === 'agentMessage' && (hiddenReply(item) || item.questions?.length)) return null;
+    if (previous) {
+      // A persisted reply may already include the buffered start/deltas and
+      // completion. Never regress a completed entry to an older state.
+      if (start || previous.type !== item.type) return false;
+      if (!streaming.has(previous) && previous.status !== 'inProgress') return false;
+    }
+    const projected = projectItem(item, true);
+    if (!projected) return previous ? null : false;
+    // Retain only display fields, never the command, arguments or output.
+    const entry = { id, type: item.type };
+    if (item.type === 'agentMessage') {
+      entry.phase = item.phase;
+      entry.text = projected.text.slice(0, 16385);
+      if (start) streaming.add(entry);
+    } else if (item.type === 'userMessage') {
+      entry.content = [{ type: 'text', text: projected.text.slice(0, 16385) }];
+    } else entry.status = item.status;
+    if (previous) {
+      streaming.delete(previous);
+      latest.items[index] = entry;
+    } else {
+      // Reopen from a fresh page rather than growing the live tail forever.
+      if (latest.items.length >= base.items.length + 128) return null;
+      positions.set(id, latest.items.length);
+      latest.items.push(entry);
+    }
+    return true;
+  }
+  return { update, read };
 }

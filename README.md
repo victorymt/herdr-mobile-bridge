@@ -97,7 +97,7 @@ when the selected task closes.
 Choose a reading mode under **⋯ → 显示内容** (Display).
 
 - **自动** (Auto, the default) shows user messages and final replies from up
-  to the last 8 turns of the current Codex conversation. The latest turn also shows progress updates and up to 8 recent tool statuses. Long messages may
+  to the last 8 turns of the current Codex conversation. The latest turn streams replies, progress updates and up to 8 recent tool statuses. Long messages may
   be truncated. Images and audio appear as `[图片]` and `[音频]` placeholders.
   The terminal appears automatically for approvals, interactive prompts,
   or when the conversation cannot be verified.
@@ -121,13 +121,16 @@ mid-block, **代码已截断** replaces that block's copy button. Earlier comple
 blocks remain copyable. The copy button below the conversation keeps the
 role labels, original Markdown and any truncation notice.
 
-Foreground reads normally run every 3 seconds, every 10 seconds for idle or completed tasks, and every 15 seconds after an error. They pause offline or in the background.
+Open an active Codex conversation to see text as it arrives, including the part already generated when you joined. You can copy a streaming code block once its closing fence appears.
+If live updates are unavailable, the phone keeps the last view and checks again in about 3 seconds. Terminal reads normally run every 3 seconds. Idle and completed tasks refresh every 10 seconds. Failed reads retry after 15 seconds. Updates pause offline or in the background.
 Scroll up or use **⋯ → 暂停更新** or **清除预览** to pause. Clearing the preview affects only the phone.
 Below the output, check the last read time or refresh once manually. Tap **回到最新** or **⋯ → 恢复更新** to resume automatic updates.
 
 ### Enable native Codex messages (optional)
 
-Bridge and the Codex CLI must share the same local `$CODEX_HOME` (default `~/.codex`). Bridge reads already loaded conversations through `$CODEX_HOME/app-server-control/app-server-control.sock`. It never starts or resumes sessions. All input still goes through Herdr.
+Bridge and the Codex CLI must share the same local `$CODEX_HOME` (default `~/.codex`). Bridge reads already loaded conversations through `$CODEX_HOME/app-server-control/app-server-control.sock`. All input still goes through Herdr.
+
+Ordinary reads fetch snapshots. For live text, Bridge checks that the thread is loaded and active, then joins it with `thread/resume` to receive events. Bridge leaves runtime settings and approvals to the original client. If the thread unloads between the check and the join, Codex may load it again.
 
 Find `[tui]` in `$CODEX_HOME/config.toml`. Preserve the existing `terminal_title` items and put `thread-id` last. Add this example if the section is missing. If you have `terminal_title = []`, replace the empty list with the full list below.
 
@@ -321,6 +324,10 @@ alternate-screen controls are reduced to readable text.
 When `conversation_key` is a nonempty string, pass it in the `X-Conversation-Key` header on output reads.
 Add `view=auto` to request native messages. Read `conversation.messages`
 when available. Assistant messages can carry `kind: "progress"` for progress updates or `kind: "tool"` for tool status. If native messages are unavailable, the response contains terminal output.
+
+When the response includes top-level `live: true`, request `GET /api/panes/{pane_id}/output/live` with the same credentials and `X-Conversation-Key`.
+Each nonempty line of the `application/x-ndjson` response contains `pane_id` and a complete replacement `conversation`. A message with `streaming: true` is still being generated. Blank lines are heartbeats.
+After a clean end to a stream that delivered messages, fetch `view=auto` again for the final result. Resume polling on `204` or connection failure. Cancel the old request when switching conversations.
 
 Browser controls authenticated with a cookie require the `X-CSRF-Token` header. Replace both placeholders with values from the same state response.
 
