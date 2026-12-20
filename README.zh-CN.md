@@ -88,7 +88,7 @@ node src/launcher.js pair
 
 - **自动**（默认）优先显示当前 Codex 会话最近最多 8 轮的用户消息和最终回复。最新一轮会实时显示生成中的回复、进度说明和最近 8 条工具状态。长消息可能会截断。
   图片和音频只显示 `[图片]`、`[音频]` 占位符。
-  遇到审批、等待交互或无法确认对应会话时，页面会自动显示终端，方便查看提示和操作。
+  尚未发送消息的 Codex 会话显示“新对话”。遇到审批、等待交互或无法读取原生消息时，页面会自动显示终端，输出下方会注明原因。
 - **原始终端** 始终显示所选 Herdr 窗格最近最多 80 行合并软换行后的输出。需要查看命令、运行日志或其他智能体的
   输出时可以使用。复制得到纯文本。
 
@@ -301,7 +301,7 @@ HERDR_BRIDGE_PUSH_TIMEOUT_MS=5000
 
 当 `conversation_key` 是非空字符串时，在读取输出的请求头 `X-Conversation-Key` 中传入该值。
 要尝试读取原生消息，再加上查询参数 `view=auto`。匹配成功时读取
-`conversation.messages`，原生消息不可用时读取终端输出。助手消息中的 `kind: "progress"` 表示进度说明，`kind: "tool"` 表示工具状态。
+`conversation.messages`。已确认的新对话返回 `status: "idle"` 和空消息数组。原生消息不可用时读取终端输出。助手消息中的 `kind: "progress"` 表示进度说明，`kind: "tool"` 表示工具状态。
 
 当响应顶层包含 `live: true` 时，可携带相同的 `X-Conversation-Key` 和登录凭据请求 `GET /api/panes/{pane_id}/output/live`。
 响应类型为 `application/x-ndjson`。每个非空行都包含 `pane_id` 和完整的 `conversation`，应替换当前显示的消息。`streaming: true` 表示文字还在生成。空行用于保活。

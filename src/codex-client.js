@@ -244,6 +244,13 @@ export class CodexClient {
           if (!handleResult || message?.id !== expectedId) return invalid();
           const receive = handleResult;
           handleResult = null;
+          // Before the first user message Codex reports a specific RPC error
+          // for the summary page. Never treat other invalid requests as empty.
+          if (!onChange && !summaries && thread?.status.type === 'idle' && thread.preview === ''
+              && message.error?.code === -32600 && message.error.message ===
+                `thread ${threadId} is not materialized yet; thread/turns/list is unavailable before first user message`) {
+            return snapshot([]);
+          }
           if (summaries && [-32601, -32602].includes(message.error?.code)) return snapshot(summaries);
           if (message.error || !message.result || typeof message.result !== 'object'
               || Array.isArray(message.result)) return invalid();

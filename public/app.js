@@ -1,7 +1,7 @@
 import { parseDeepLink } from './deep-link.js';
-import { ansiToText, renderAnsi } from './ansi.js?v=43';
-import { messageLabel, renderConversation } from './conversation.js?v=43';
-import { setupDrawerSwipe, setupPanels, setupTheme, setupViewport } from './shell.js?v=43';
+import { ansiToText, renderAnsi } from './ansi.js?v=44';
+import { messageLabel, renderConversation } from './conversation.js?v=44';
+import { setupDrawerSwipe, setupPanels, setupTheme, setupViewport } from './shell.js?v=44';
 
 const $ = (id) => document.getElementById(id);
 const OUTPUT_VIEW_KEY = 'herdr-mobile-bridge:output-view';
@@ -692,8 +692,8 @@ function renderOutput(target = selectedTask()) {
   const empty = $('output-empty');
   const missing = !target && (model.selectedPane || model.deepLink?.targetsTask);
   node.hidden = !text;
-  messages.hidden = !conversation;
-  empty.hidden = Boolean(text || conversation);
+  messages.hidden = !conversation?.messages.length;
+  empty.hidden = Boolean(text || conversation?.messages.length);
   if (!empty.hidden) {
     let title = '暂无输出';
     let detail = '任务有新进展时会自动显示。';
@@ -715,6 +715,9 @@ function renderOutput(target = selectedTask()) {
     } else if (!model.outputReadAt) {
       title = '正在读取…';
       detail = '';
+    } else if (conversation) {
+      title = '新对话';
+      detail = '发送第一条消息后，这里会显示 Codex 的执行进度和回复。';
     }
     $('empty-title').textContent = title;
     $('empty-detail').textContent = detail;
@@ -743,7 +746,7 @@ function renderOutputControls(target = selectedTask()) {
   $('output-refresh').disabled = !available || model.outputLoading;
   $('output-refresh').classList.toggle('is-spinning', model.outputLoading && !model.outputReadAt);
   $('copy-output').disabled = !model.outputPlain;
-  $('clear-output').disabled = !model.output && !model.conversation && !model.outputLoading;
+  $('clear-output').disabled = !model.output && !model.conversation?.messages.length && !model.outputLoading;
   $('conversation-progress').hidden = model.conversation?.status !== 'active' || !available || model.outputPaused || Boolean(model.outputError);
   for (const button of document.querySelectorAll('[data-output-view]')) {
     button.setAttribute('aria-pressed', String(model.outputView === button.dataset.outputView));
@@ -754,7 +757,14 @@ function renderOutputControls(target = selectedTask()) {
   const time = model.outputReadAt ? new Date(model.outputReadAt).toLocaleTimeString('zh-CN', { hour12: false }) : '';
   const status = model.syncing ? '同步中' : !model.connected ? '离线' : model.outputPaused ? '已暂停'
     : model.outputError ? '更新失败' : time ? '更新于' : '正在读取…';
-  const source = model.conversation ? 'Codex 消息' : '终端';
+  let source = '终端';
+  if (model.conversation) source = 'Codex 消息';
+  else if (model.outputView === 'terminal') source = '原始终端';
+  else if (target?.agent === 'codex') {
+    if (!$('terminal-keys').hidden) source = '终端（按键操作）';
+    else if (taskStatus(target) === 'blocked') source = '终端（等待交互）';
+    else source = target.conversation_key ? '终端（消息暂不可用）' : '终端（未识别对话）';
+  }
   const next = time ? `${source} · ${status} ${time}` : status;
   if ($('output-status').textContent !== next) $('output-status').textContent = next;
   if ($('output-error').textContent !== model.outputError) $('output-error').textContent = model.outputError;
@@ -1258,7 +1268,7 @@ async function focusWorkspace(id) {
 
 function validConversation(conversation) {
   const messages = conversation?.messages;
-  return Array.isArray(messages) && messages.length > 0 && messages.length <= 32
+  return Array.isArray(messages) && (messages.length > 0 || conversation.status === 'idle') && messages.length <= 32
     && messages.every((message) => ['user', 'assistant'].includes(message?.role)
       && typeof message.text === 'string' && message.text.length <= 16 * 1024 && message.text.trim());
 }
@@ -1829,7 +1839,7 @@ function setupOutputScrolling() {
   } else window.addEventListener('resize', updateScrollGestures);
   scroller.addEventListener('scroll', () => {
     if (size && (size.width !== scroller.clientWidth || size.height !== scroller.clientHeight)) return;
-    if ((!model.output && !model.conversation) || model.outputPaused || !model.authenticated) return;
+    if ((!model.output && !model.conversation?.messages.length) || model.outputPaused || !model.authenticated) return;
     const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
     if (distance > OUTPUT_BOTTOM_THRESHOLD) setOutputPaused(true);
   }, { passive: true });

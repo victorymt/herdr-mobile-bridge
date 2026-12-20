@@ -1554,7 +1554,7 @@ export class BridgeServer {
         && typeof result.turns[0].id === 'string' && result.turns[0].id.length > 0;
       return live ? { conversation, live } : { conversation };
     } catch {
-      // No daemon, unsupported protocol, empty thread, or ambiguous match.
+      // No daemon, unsupported protocol, or ambiguous match.
       // Never forward RPC errors or metadata to the phone or bridge logs.
       return null;
     } finally {

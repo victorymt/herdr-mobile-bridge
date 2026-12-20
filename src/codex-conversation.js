@@ -121,8 +121,11 @@ function projectItem(item, detailed) {
 export function mobileConversation({ thread, turns, latest }, { marker, cwd }, streaming) {
   if (typeof thread?.id !== 'string' || !THREAD_ID.test(thread.id) || !thread.id.startsWith(marker)
       || !matchesThread(thread, thread.id, cwd)
-      || !Array.isArray(turns) || !turns.length || turns.length > TURN_LIMIT) return null;
+      || !Array.isArray(turns) || turns.length > TURN_LIMIT) return null;
   const status = thread.status.type;
+  if (!turns.length) {
+    return status === 'idle' && thread.preview === '' && !latest ? { status, messages: [] } : null;
+  }
   if (turns[0]?.status !== (status === 'active' ? 'inProgress' : 'completed')) return null;
   if (latest && (typeof latest.id !== 'string' || !latest.id || latest.id !== turns[0].id
       || latest.status !== turns[0].status || latest.itemsView !== 'full' || !Array.isArray(latest.items))) return null;

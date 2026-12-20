@@ -653,6 +653,49 @@ async function codexPage(t, options = {}) {
   return ui;
 }
 
+test('a new Codex chat starts in the message view, supports raw terminal and follows its first turn', async (t) => {
+  const snapshot = codexState('thread-a', 'idle');
+  const ui = timedPage(t, { initialState: snapshot, bootPending: true });
+  const output = ui.hold(codexPath);
+  ui.boot.respond(snapshot);
+  await output.waitForRequest();
+  const empty = { pane_id: 'pane-a', conversation: { status: 'idle', messages: [] } };
+  output.respond(empty);
+  await tick();
+  assert.equal(ui.$('output-empty').hidden, false);
+  assert.equal(ui.$('empty-title').textContent, '新对话');
+  assert.match(ui.$('output-status').textContent, /Codex 消息/);
+  assert.equal(ui.$('output-console').hidden, true);
+  assert.equal(ui.$('copy-output').disabled, true);
+  assert.equal(ui.$('conversation-progress').hidden, true);
+  ui.type('input-text', '第一条消息');
+  const switchView = (mode) => {
+    ui.click('output-tools-toggle');
+    ui.window.document.querySelector(`[data-output-view="${mode}"]`).click();
+  };
+  switchView('terminal');
+  await tick();
+  assert.match(ui.$('output-status').textContent, /原始终端/);
+  assert.equal(ui.$('output-console').textContent, 'Output for Pane A');
+  const back = ui.hold(codexPath);
+  switchView('auto');
+  back.respond(empty);
+  await tick();
+  assert.equal(ui.$('input-text').value, '第一条消息');
+  assert.equal(ui.$('output-console').textContent, '');
+  ui.click('reply-button');
+  await tick();
+  const first = ui.hold(codexPath);
+  ui.fire(420);
+  assert.equal(first.request.url.searchParams.get('view'), 'auto');
+  first.respond(codexOutput('开始执行'));
+  await tick();
+  assert.equal(ui.$('output-empty').hidden, true);
+  assert.equal(ui.$('conversation-messages').hidden, false);
+  assert.match(ui.$('conversation-messages').textContent, /开始执行/);
+  assert.equal(ui.$('conversation-progress').hidden, false);
+});
+
 test('Codex messages preserve formatting, selection and clipboard text without caching keys or messages', async (t) => {
   let copied;
   const ui = await codexPage(t, { beforeBoot(window) {
@@ -1098,7 +1141,7 @@ test('raw mode survives reload, isolates late auto responses and accepts a termi
   assert.equal(fallback.request.url.searchParams.get('view'), 'auto');
   fallback.respond({ output: '\x1b[32m请确认\x1b[0m' });
   await tick();
-  assert.match(ui.$('output-status').textContent, /终端/);
+  assert.match(ui.$('output-status').textContent, /终端（消息暂不可用）/);
   assert.equal(ui.$('output-console').textContent, '请确认');
   assert.equal(ui.$('conversation-messages').hidden, true);
   assert.equal(ui.$('input-text').value, '草稿');
@@ -1122,6 +1165,7 @@ test('the keypad waits for the actual terminal, preserves the draft, and restore
   ui.click('output-refresh');
   await tick();
   assert.equal(enter.disabled, false);
+  assert.match(ui.$('output-status').textContent, /终端（按键操作）/);
   enter.click();
   await tick();
   const control = ui.requests.find(({ path }) => path === '/api/control/input');
@@ -1197,6 +1241,7 @@ test('blocked status wins over an in-flight transcript and silent unblocking res
   late.respond(codexOutput('不该覆盖选项'));
   await tick();
   assert.equal(ui.$('output-console').textContent, '请按回车');
+  assert.match(ui.$('output-status').textContent, /终端（等待交互）/);
   assert.equal(ui.$('conversation-messages').hidden, true);
   assert.equal(ui.$('attention-note').hidden, false);
   now += 16_000;
@@ -1315,6 +1360,7 @@ test('an unmarked Codex pane sends an explicit null guard and only recovers draf
   const output = ui.requests.find(({ path }) => path === codexPath);
   assert.equal(output.options.headers['X-Conversation-Key'], undefined);
   assert.equal(output.url.searchParams.has('view'), false);
+  assert.match(ui.$('output-status').textContent, /终端（未识别对话）/);
   ui.type('input-text', '原终端草稿');
   const send = ui.hold('/api/control/input');
   const snapshot = ui.hold('/api/state');

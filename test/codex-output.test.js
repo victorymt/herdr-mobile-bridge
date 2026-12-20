@@ -131,6 +131,30 @@ test('authenticated auto output returns chronological Codex messages without ter
   assert.equal(terminals.length, 0);
 });
 
+test('auto keeps a verified new Codex thread separate from the raw terminal until its first message', async (t) => {
+  const { request, getKey, pane, native, reads, terminals } = await fixture(t);
+  const key = await getKey();
+  const [first] = native.turns;
+  pane.agent_status = 'idle';
+  native.thread.status = { type: 'idle' };
+  native.thread.preview = '';
+  native.turns = [];
+  assert.deepEqual(await request(auto, { key }), {
+    ok: true, pane_id: pane.pane_id, conversation: { status: 'idle', messages: [] },
+  });
+  assert.equal(terminals.length, 0);
+  assertTerminal(await request(output, { key }));
+  assert.equal(reads.length, 1);
+  native.thread.preview = 'private-existing';
+  assertTerminal(await request(auto, { key }));
+  native.thread.status = { type: 'active', activeFlags: [] };
+  native.thread.preview = '';
+  assertTerminal(await request(auto, { key }));
+  pane.agent_status = 'working';
+  native.turns = [first];
+  assert.deepEqual((await request(auto, { key })).conversation.messages, [{ role: 'user', text: '继续' }]);
+});
+
 test('renaming a Codex thread keeps its key and an unnamed thread exposes neither title ID', async (t) => {
   const { request, pane, reads } = await fixture(t);
   pane.terminal_title_stripped = `${threadId} | project | ${threadId}`;

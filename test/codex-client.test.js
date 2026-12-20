@@ -115,6 +115,33 @@ test('Codex resolves a unique native title prefix before reading the full active
   assert.equal(messages[4].params.threadId, THIRD);
 });
 
+test('only the first-message response for the verified idle thread means an empty conversation', async (t) => {
+  const fresh = { ...thread(THIRD), preview: '' };
+  const firstMessage = {
+    code: -32600,
+    message: `thread ${THIRD} is not materialized yet; thread/turns/list is unavailable before first user message`,
+  };
+  let metadata = fresh;
+  let error = firstMessage;
+  const { socketPath, connections } = await mockDaemon(t, ({ method, id }, socket) => {
+    if (method === 'thread/read') socket.send(JSON.stringify({ id, result: { thread: metadata } }));
+    else if (method === 'thread/turns/list') socket.send(JSON.stringify({ id, error }));
+    else return;
+    return true;
+  });
+  const client = new CodexClient({ socketPath });
+  const read = () => client.readConversation(THIRD.slice(0, 29), { cwd: CWD });
+  assert.deepEqual(await read(), { thread: fresh, turns: [] });
+  assert.equal(connections[0].messages.at(-1).params.itemsView, 'summary');
+  for ([metadata, error] of [
+    [fresh, { ...firstMessage, code: -32602 }],
+    [fresh, { ...firstMessage, message: 'private-error' }],
+    [fresh, { ...firstMessage, message: firstMessage.message.replace(THIRD, FIRST) }],
+    [{ ...fresh, preview: 'existing conversation' }, firstMessage],
+    [{ ...fresh, status: { type: 'active', activeFlags: [] } }, firstMessage],
+  ]) await assert.rejects(read(), { message: 'codex_protocol' });
+});
+
 test('Codex never reads metadata with missing, ambiguous, truncated or malformed loaded IDs', async (t) => {
   let page;
   const { socketPath, connections } = await mockDaemon(t, ({ method, id }, socket) => {

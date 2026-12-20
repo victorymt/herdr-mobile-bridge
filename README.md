@@ -99,8 +99,7 @@ Choose a reading mode under **⋯ → 显示内容** (Display).
 - **自动** (Auto, the default) shows user messages and final replies from up
   to the last 8 turns of the current Codex conversation. The latest turn streams replies, progress updates and up to 8 recent tool statuses. Long messages may
   be truncated. Images and audio appear as `[图片]` and `[音频]` placeholders.
-  The terminal appears automatically for approvals, interactive prompts,
-  or when the conversation cannot be verified.
+  A new Codex conversation shows **新对话** until the first message. For approvals, interactive prompts, or unavailable messages, Auto shows the terminal with a reason below the output.
 - **原始终端** (Raw terminal) always shows up to the last 80 lines from the
   selected Herdr pane with soft wraps joined. Use it to check commands, logs, and output from
   other agents. Copying returns plain text.
@@ -323,7 +322,7 @@ alternate-screen controls are reduced to readable text.
 
 When `conversation_key` is a nonempty string, pass it in the `X-Conversation-Key` header on output reads.
 Add `view=auto` to request native messages. Read `conversation.messages`
-when available. Assistant messages can carry `kind: "progress"` for progress updates or `kind: "tool"` for tool status. If native messages are unavailable, the response contains terminal output.
+when available. A verified new conversation returns `status: "idle"` and an empty message array. Assistant messages can carry `kind: "progress"` for progress updates or `kind: "tool"` for tool status. If native messages are unavailable, the response contains terminal output.
 
 When the response includes top-level `live: true`, request `GET /api/panes/{pane_id}/output/live` with the same credentials and `X-Conversation-Key`.
 Each nonempty line of the `application/x-ndjson` response contains `pane_id` and a complete replacement `conversation`. A message with `streaming: true` is still being generated. Blank lines are heartbeats.
