@@ -75,48 +75,90 @@ function userText(content) {
   return parts.join('\n');
 }
 
-function visibleReply(item) {
-  const { phase, moderation } = item;
-  if (phase != null && phase !== 'final_answer') return false;
-  if (moderation != null && (moderation.moderated !== false
-      || (moderation.display != null && moderation.display.mode !== 'show'))) return false;
-  return typeof item.text === 'string';
+const TOOL_LABELS = new Map([
+  ['commandExecution', '执行命令'],
+  ['fileChange', '修改文件'],
+  ['mcpToolCall', '调用 MCP 工具'],
+  ['dynamicToolCall', '调用工具'],
+  ['collabAgentToolCall', '协调子任务'],
+]);
+
+// Never include command lines, file paths, tool parameters, outputs or reasoning.
+function toolMessage(item) {
+  const label = TOOL_LABELS.get(item.type);
+  if (!label) return null;
+  const { status } = item;
+  let text;
+  switch (status) {
+    case 'inProgress': text = `正在${label}`; break;
+    case 'completed': text = `${label}完成`; break;
+    case 'failed': text = `${label}失败`; break;
+    case 'declined': text = `已拒绝${label}`; break;
+    default: return null;
+  }
+  return { role: 'assistant', kind: 'tool', status, text };
+}
+
+function hiddenReply({ moderation }) {
+  return moderation != null && (moderation.moderated !== false
+    || (moderation.display != null && moderation.display.mode !== 'show'));
+}
+
+function projectItem(item, detailed) {
+  if (item?.type === 'userMessage') return { role: 'user', text: userText(item.content) };
+  if (item?.type !== 'agentMessage') return detailed && item ? toolMessage(item) : null;
+  if (typeof item.text !== 'string' || hiddenReply(item)) return null;
+  if (item.phase == null || item.phase === 'final_answer') return { role: 'assistant', text: item.text };
+  if (detailed && ['commentary', 'partial_answer'].includes(item.phase)) {
+    return { role: 'assistant', kind: 'progress', text: item.text };
+  }
+  return null;
 }
 
 // Project only the text fields we display. Work backwards to budget for the
 // newest messages first, then restore both turn order and item order.
-export function mobileConversation({ thread, turns }, { marker, cwd }) {
+export function mobileConversation({ thread, turns, latest }, { marker, cwd }) {
   if (typeof thread?.id !== 'string' || !THREAD_ID.test(thread.id) || !thread.id.startsWith(marker)
       || !matchesThread(thread, thread.id, cwd)
       || !Array.isArray(turns) || !turns.length || turns.length > TURN_LIMIT) return null;
   const status = thread.status.type;
   if (turns[0]?.status !== (status === 'active' ? 'inProgress' : 'completed')) return null;
+  if (latest && (typeof latest.id !== 'string' || !latest.id || latest.id !== turns[0].id
+      || latest.status !== turns[0].status || latest.itemsView !== 'full' || !Array.isArray(latest.items))) return null;
 
+  const unavailable = (item) => item?.type === 'agentMessage'
+    && (hiddenReply(item) || (status === 'active' && item.questions?.length));
+  if (latest?.items.some(unavailable)) return null;
   const messages = [];
+  let toolBudget = 8;
   let remaining = 64 * 1024;
   for (const turn of turns) {
     if (turn?.itemsView !== 'summary' || !Array.isArray(turn.items)) return null;
-    for (let i = turn.items.length - 1; i >= 0 && remaining > 0 && messages.length < 32; i--) {
-      const item = turn.items[i];
-      const user = item?.type === 'userMessage';
-      if (!user && item?.type !== 'agentMessage') continue;
-      if (!user && !visibleReply(item)) {
-        if (turn === turns[0] && item.moderation != null) return null;
-        continue;
+    const newest = turn === turns[0];
+    const detailed = newest && Boolean(latest);
+    const items = detailed ? latest.items : turn.items;
+    if (newest && turn.items.some(unavailable)) return null;
+    for (let i = items.length - 1; i >= 0 && remaining > 0 && messages.length < 32; i--) {
+      const message = projectItem(items[i], detailed);
+      if (!message?.text.trim()) continue;
+      // Repeated tool updates must not crowd out the question and progress.
+      if (message.kind === 'tool') {
+        if (!toolBudget) continue;
+        toolBudget--;
       }
-      if (turn === turns[0] && status === 'active' && item.questions?.length) return null;
-      const text = user ? userText(item.content) : item.text;
-      if (!text.trim()) continue;
-      const message = { role: user ? 'user' : 'assistant', text };
-      if (text.length > Math.min(remaining, 16 * 1024)) {
-        message.text = text.slice(0, Math.min(remaining, 16 * 1024)).replace(/[\ud800-\udbff]$/, '');
+      if (message.text.length > Math.min(remaining, 16 * 1024)) {
+        message.text = message.text.slice(0, Math.min(remaining, 16 * 1024)).replace(/[\ud800-\udbff]$/, '');
         message.truncated = true;
       }
       remaining -= message.text.length;
       if (message.text) messages.push(message);
     }
-    // Don't present an earlier answer as the current result.
-    if (!messages.length || (status === 'idle' && messages[0].role !== 'assistant')) return null;
+    // An idle turn needs an actual answer, even if it has progress messages.
+    if (!messages.length) return null;
+    if (newest && status === 'idle') {
+      const answer = messages.find((message) => message.kind !== 'tool');
+      if (answer?.role !== 'assistant' || answer.kind) return null;
+    }
   }
   return { status, messages: messages.reverse() };
 }

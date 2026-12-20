@@ -97,7 +97,7 @@ when the selected task closes.
 Choose a reading mode under **⋯ → 显示内容** (Display).
 
 - **自动** (Auto, the default) shows user messages and final replies from up
-  to the last 8 turns of the current Codex conversation. Long messages may
+  to the last 8 turns of the current Codex conversation. The latest turn also shows progress updates and up to 8 recent tool statuses. Long messages may
   be truncated. Images and audio appear as `[图片]` and `[音频]` placeholders.
   The terminal appears automatically for approvals, interactive prompts,
   or when the conversation cannot be verified.
@@ -320,7 +320,7 @@ alternate-screen controls are reduced to readable text.
 
 When `conversation_key` is a nonempty string, pass it in the `X-Conversation-Key` header on output reads.
 Add `view=auto` to request native messages. Read `conversation.messages`
-when available. Otherwise the response contains terminal output.
+when available. Assistant messages can carry `kind: "progress"` for progress updates or `kind: "tool"` for tool status. If native messages are unavailable, the response contains terminal output.
 
 Browser controls authenticated with a cookie require the `X-CSRF-Token` header. Replace both placeholders with values from the same state response.
 

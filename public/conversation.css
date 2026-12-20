@@ -22,6 +22,34 @@
 #output-view-hint { margin-block: 0 12px; }
 #conversation-messages article + article { margin-top: 20px; }
 #conversation-messages [data-role="assistant"] + [data-role="assistant"] { margin-top: 12px; }
+#conversation-messages [data-kind="progress"] {
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--accent);
+  font-size: .9375rem;
+}
+.progress-label { display: block; color: var(--accent); font-size: .8125rem; font-weight: 600; }
+#conversation-messages [data-kind="progress"] > .progress-label + * { margin-top: 3px; }
+#conversation-messages [data-kind="tool"] {
+  position: relative;
+  padding-inline-start: 16px;
+  color: var(--muted);
+  font-size: .875rem;
+}
+#conversation-messages [data-kind="tool"]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: .6em;
+  width: .5em;
+  height: .5em;
+  border-radius: 50%;
+  background: currentColor;
+}
+#conversation-messages [data-kind="tool"][data-status="inProgress"] { color: var(--working); }
+#conversation-messages [data-kind="tool"][data-status="completed"]::before { background: var(--success); }
+#conversation-messages [data-kind="tool"][data-status="failed"] { color: var(--danger); }
+#conversation-messages [data-kind="tool"][data-status="declined"] { color: var(--warning); }
+#conversation-messages [data-kind="tool"] + [data-kind="tool"] { margin-top: 4px; }
 #conversation-messages [data-role="user"] {
   width: fit-content;
   max-width: min(90%, 38rem);

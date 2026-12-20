@@ -1,5 +1,5 @@
-import { lexer, Tokenizer } from './marked.js?v=41';
-import { colorCode } from './code-color.js?v=41';
+import { lexer, Tokenizer } from './marked.js?v=42';
+import { colorCode } from './code-color.js?v=42';
 
 function cellCount(line, tableContent) {
   // Mask escaped pipes and paired backslashes. Only discard outer cells
@@ -274,18 +274,66 @@ function renderReply(article, { text, truncated }, onCopyCode) {
   }
 }
 
+export function messageLabel({ role, kind }) {
+  if (role === 'user') return '你';
+  if (kind === 'tool') return '工具状态';
+  return kind === 'progress' ? 'Codex 进度' : 'Codex';
+}
+
+function renderMessage(document, message, onCopyCode) {
+  const { role, text, kind, status, truncated } = message;
+  const article = document.createElement('article');
+  article.dataset.role = role;
+  article.setAttribute('aria-label', messageLabel(message));
+  if (role === 'user') article.textContent = text;
+  else if (kind === 'tool') {
+    article.dataset.kind = 'tool';
+    if (['inProgress', 'completed', 'failed', 'declined'].includes(status)) article.dataset.status = status;
+    article.textContent = text;
+  } else {
+    renderReply(article, message, onCopyCode);
+    if (kind === 'progress') {
+      article.dataset.kind = 'progress';
+      const label = document.createElement('span');
+      label.className = 'progress-label';
+      label.textContent = '进度';
+      label.setAttribute('aria-hidden', 'true');
+      article.prepend(label);
+    }
+  }
+  if (truncated) child(article, 'small').textContent = '消息已截断';
+  return article;
+}
+
+// Keep unchanged articles attached so selection and horizontal scrolling survive
+// new updates, including when the oldest message leaves the bounded window.
+const rendered = new WeakMap();
+
 export function renderConversation(container, conversation, onCopyCode) {
-  const fragment = container.ownerDocument.createDocumentFragment();
+  const previous = [...container.children];
+  const next = [];
   for (const message of conversation.messages) {
-    const { role, text, truncated } = message;
+    const { role, text } = message;
     if (role !== 'user' && role !== 'assistant') continue;
     if (typeof text !== 'string' || !text.trim()) continue;
-    const article = child(fragment, 'article');
-    article.dataset.role = role;
-    article.setAttribute('aria-label', role === 'user' ? '你' : 'Codex');
-    if (role === 'user') article.textContent = text;
-    else renderReply(article, message, onCopyCode);
-    if (truncated) child(article, 'small').textContent = '消息已截断';
+    const signature = JSON.stringify(message);
+    const index = previous.findIndex((node) => {
+      const cached = rendered.get(node);
+      return cached?.signature === signature && cached.onCopyCode === onCopyCode;
+    });
+    if (index >= 0) next.push(previous.splice(index, 1)[0]);
+    else {
+      const article = renderMessage(container.ownerDocument, message, onCopyCode);
+      rendered.set(article, { signature, onCopyCode });
+      next.push(article);
+    }
   }
-  container.replaceChildren(fragment);
+  let changed = previous.length > 0;
+  for (const node of previous) node.remove();
+  for (const [i, node] of next.entries()) {
+    if (container.children[i] === node) continue;
+    container.insertBefore(node, container.children[i] ?? null);
+    changed = true;
+  }
+  return changed;
 }

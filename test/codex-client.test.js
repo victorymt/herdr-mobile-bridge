@@ -72,7 +72,7 @@ test('Codex resolves the daemon control socket symlink under CODEX_HOME', async 
   assert.deepEqual(await client.readConversation(FIRST), { thread: thread(FIRST), turns: turns(FIRST) });
 });
 
-test('Codex reads use isolated local connections and only request one descending summary page', async (t) => {
+test('Codex reads use isolated local connections and keep legacy summaries without turn IDs', async (t) => {
   const { socketPath, connections } = await mockDaemon(t, ({ id, method }, socket) => {
     if (method === 'thread/read') {
       socket.send(JSON.stringify({ method: 'thread/status/changed', params: {} }));
@@ -247,4 +247,34 @@ test('Codex client refuses remote addresses, invalid bounds, invalid IDs and mis
   }
   await assert.rejects(client.readConversation(FIRST, { cwd: '' }), { code: 'codex_protocol' });
   assert.equal(connections.length, 0);
+});
+
+test('only the newest matching turn is read in detail, with no duplicate history', async (t) => {
+  const summary = { id: 'new', itemsView: 'summary', status: 'inProgress', items: [] };
+  const latest = { ...summary, itemsView: 'full', items: [{ type: 'agentMessage', phase: 'commentary', text: '进展' }] };
+  const metadata = { ...thread(THIRD), status: { type: 'active', activeFlags: [] } };
+  const summaries = [summary, ...turns(THIRD)];
+  let detail = [latest];
+  const { socketPath, connections } = await mockDaemon(t, ({ id, method, params }, socket) => {
+    if (method === 'thread/read') socket.send(JSON.stringify({ id, result: { thread: metadata } }));
+    else if (method === 'thread/turns/list') {
+      const data = params.itemsView === 'summary' ? summaries : detail;
+      socket.send(JSON.stringify(data ? { id, result: { data } } : { id, error: { code: -32602 } }));
+    } else return;
+    return true;
+  });
+  const client = new CodexClient({ socketPath });
+  assert.deepEqual(await client.readConversation(THIRD), { thread: metadata, turns: summaries, latest });
+  assert.deepEqual(connections[0].messages.slice(-2).map((m) => m.params), [
+    { threadId: THIRD, sortDirection: 'desc', itemsView: 'summary', limit: 8 },
+    { threadId: THIRD, sortDirection: 'desc', itemsView: 'full', limit: 1 },
+  ]);
+  const limited = new CodexClient({ socketPath, maxPayloadBytes: 1024 });
+  for (detail of [null, [{ ...latest, items: [{ type: 'commandExecution', aggregatedOutput: 'x'.repeat(2048) }] }]]) {
+    assert.deepEqual(await limited.readConversation(THIRD), { thread: metadata, turns: summaries });
+  }
+  for (detail of [[], [summary], [latest, latest], [{ ...latest, id: 'other' }],
+    [{ ...latest, status: 'completed' }], [{ ...latest, items: null }]]) {
+    await assert.rejects(client.readConversation(THIRD), { code: 'codex_protocol' });
+  }
 });

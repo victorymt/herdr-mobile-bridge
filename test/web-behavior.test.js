@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { JSDOM, VirtualConsole } from 'jsdom';
-import { renderConversation } from '../public/conversation.js';
+import { messageLabel, renderConversation } from '../public/conversation.js';
 
 const [html, app, ansi, deepLink, shell] = await Promise.all(
   ['index.html', 'app.js', 'ansi.js', 'deep-link.js', 'shell.js'].map((name) => readFile(new URL(`../public/${name}`, import.meta.url), 'utf8')),
@@ -168,6 +168,7 @@ function page(t, { bootPending = false, signedIn = true, ownerSession = false, i
     if (path === '/api/discovery') return Promise.resolve(reply({ lan_proxy: { urls: [] } }));
     return Promise.resolve(reply({ ok: true }));
   };
+  window.messageLabel = messageLabel;
   window.renderConversation = renderConversation;
   beforeBoot?.(window);
   window.eval(script);
@@ -683,6 +684,43 @@ test('Codex messages preserve formatting, selection and clipboard text without c
   assert.equal(messages.childNodes.length, 0);
   assert.equal(ui.$('copy-output').disabled, true);
   assert.equal(ui.cache(), undefined);
+});
+
+test('live progress and tool updates preserve selected content and remain distinct on copy', async (t) => {
+  let copied;
+  const ui = await codexPage(t, { beforeBoot(window) {
+    window.navigator.clipboard = { writeText: async (text) => { copied = text; } };
+  } });
+  const messages = ui.$('conversation-messages');
+  const progress = { role: 'assistant', kind: 'progress', text: '正在 **检查**。' };
+  const tool = { role: 'assistant', kind: 'tool', status: 'inProgress', text: '正在执行命令' };
+  async function update(...items) {
+    const next = ui.hold(codexPath);
+    ui.fire(3000);
+    const snapshot = codexOutput();
+    snapshot.conversation.messages.splice(1, 1, ...items);
+    next.respond(snapshot);
+    await tick();
+  }
+  await update(progress, tool);
+  const strong = messages.querySelector('strong');
+  assert.equal(strong.textContent, '检查');
+  assert.equal(messages.lastElementChild.textContent, '正在执行命令');
+  const announcer = ui.$('output-status-announcer');
+  assert.equal(announcer.textContent, '已加载 3 条 Codex 消息');
+  ui.click('copy-output');
+  await tick();
+  assert.equal(copied, '你\n先检查\n\nCodex 进度\n正在 **检查**。\n\n工具状态\n正在执行命令');
+  const completed = { ...tool, status: 'completed', text: '命令执行完成' };
+  await update(progress, completed);
+  assert.equal(announcer.textContent, '输出已复制');
+  assert.equal(messages.querySelector('strong'), strong);
+  assert.equal(messages.lastElementChild.textContent, '命令执行完成');
+  await update(progress, completed, { role: 'assistant', text: '已完成' });
+  assert.equal(messages.querySelector('strong'), strong);
+  assert.equal(messages.lastElementChild.textContent, '已完成');
+  assert.equal(announcer.textContent, '已加载 4 条 Codex 消息');
+  assert.doesNotMatch(JSON.stringify(ui.window.localStorage), /命令执行|正在 \*\*检查/);
 });
 
 test('Markdown touch actions track available width after rendering, rotation and font changes', async (t) => {

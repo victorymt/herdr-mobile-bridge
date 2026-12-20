@@ -1,7 +1,7 @@
 import { parseDeepLink } from './deep-link.js';
-import { ansiToText, renderAnsi } from './ansi.js?v=41';
-import { renderConversation } from './conversation.js?v=41';
-import { setupDrawerSwipe, setupPanels, setupTheme, setupViewport } from './shell.js?v=41';
+import { ansiToText, renderAnsi } from './ansi.js?v=42';
+import { messageLabel, renderConversation } from './conversation.js?v=42';
+import { setupDrawerSwipe, setupPanels, setupTheme, setupViewport } from './shell.js?v=42';
 
 const $ = (id) => document.getElementById(id);
 const OUTPUT_VIEW_KEY = 'herdr-mobile-bridge:output-view';
@@ -70,7 +70,6 @@ const SESSION_MARKER_KEY = 'herdr-mobile-bridge:authenticated:v1';
 const STATE_DEBOUNCE_MS = 280;
 const OUTPUT_BOTTOM_THRESHOLD = 36;
 let renderedOutput = null;
-let renderedMessages = '';
 const listMarkup = new WeakMap();
 
 const STATUS_LABELS = {
@@ -727,17 +726,14 @@ function renderOutput(target = selectedTask()) {
     renderAnsi(node, text);
     if (text) announce(`已加载 ${model.outputPlain.split('\n').length} 行输出`);
   }
-  const signature = conversation ? JSON.stringify(conversation.messages) : '';
-  const messagesChanged = renderedMessages !== signature;
-  if (messagesChanged) {
-    renderedMessages = signature;
-    if (conversation) {
-      renderConversation(messages, conversation, copyOutput);
-      announce(`已加载 ${conversation.messages.length} 条 Codex 消息`);
-    } else messages.replaceChildren();
+  const previousCount = messages.childElementCount;
+  const messagesChanged = conversation && renderConversation(messages, conversation, copyOutput);
+  if (!conversation && previousCount) messages.replaceChildren();
+  if (messagesChanged && messages.childElementCount !== previousCount) {
+    announce(`已加载 ${messages.childElementCount} 条 Codex 消息`);
   }
   renderOutputControls(target);
-  if (messagesChanged && conversation) updateScrollGestures();
+  if (messagesChanged) updateScrollGestures();
   if (!model.outputPaused) scrollToLatest();
 }
 
@@ -1289,8 +1285,8 @@ async function loadPaneOutput({ quiet = false } = {}) {
           && typeof message.text === 'string' && message.text.trim())) {
       model.conversation = conversation;
       model.output = '';
-      model.outputPlain = conversation.messages.map(({ role, text, truncated }) =>
-        `${role === 'user' ? '你' : 'Codex'}\n${text}${truncated ? '\n（消息已截断）' : ''}`).join('\n\n');
+      model.outputPlain = conversation.messages.map((message) =>
+        `${messageLabel(message)}\n${message.text}${message.truncated ? '\n（消息已截断）' : ''}`).join('\n\n');
     } else {
       model.conversation = null;
       model.output = String(data.output ?? data.text ?? data.read?.text ?? '');

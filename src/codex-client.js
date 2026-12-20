@@ -71,9 +71,10 @@ export class CodexClient {
       let expectedId = 1;
       let threadId;
       let thread;
+      let summaries;
       const abort = () => finish(cancelled());
       const timer = setTimeout(() => finish(failure('codex_timeout')), timeoutMs);
-      function finish(error, turns) {
+      function finish(error, turns, latest) {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
@@ -83,7 +84,7 @@ export class CodexClient {
           reject(error);
         } else {
           socket.close();
-          resolve({ thread, turns });
+          resolve(latest ? { thread, turns, latest } : { thread, turns });
         }
       }
       function send(message) {
@@ -93,7 +94,12 @@ export class CodexClient {
       }
 
       signal?.addEventListener('abort', abort, { once: true });
-      socket.on('error', () => finish(failure()));
+      socket.on('error', (error) => {
+        // The detail page includes tool output. Keep the validated summary
+        // when a large log exceeds the per-frame limit.
+        if (summaries && error.code === 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') finish(null, summaries);
+        else finish(failure());
+      });
       socket.once('close', () => finish(failure()));
       socket.once('open', () => {
         if (settled) return;
@@ -117,6 +123,9 @@ export class CodexClient {
         }
         // A server request can reuse our ID. It is never a response to our read.
         if (typeof message?.method === 'string') return;
+        if (summaries && message?.id === expectedId && [-32601, -32602].includes(message.error?.code)) {
+          return finish(null, summaries);
+        }
         if (message?.id !== expectedId || message.error || !message.result
             || typeof message.result !== 'object' || Array.isArray(message.result)) {
           return finish(failure('codex_protocol'));
@@ -136,12 +145,30 @@ export class CodexClient {
             method: 'thread/turns/list',
             params: { threadId, limit: TURN_LIMIT, sortDirection: 'desc', itemsView: 'summary' },
           });
-        } else {
+        } else if (expectedId === 4) {
           const turns = message.result.data;
           if (!Array.isArray(turns) || turns.length > TURN_LIMIT || turns.some((turn) => !Array.isArray(turn?.items))) {
             return finish(failure('codex_protocol'));
           }
-          finish(null, turns);
+          // Keep older turns compact. The newest turn retains its progress
+          // even after completion so fast operations don't vanish between reads.
+          const latest = turns[0];
+          if (latest?.itemsView !== 'summary' || typeof latest.id !== 'string' || !latest.id
+              || latest.status !== (thread.status.type === 'active' ? 'inProgress' : 'completed')) {
+            return finish(null, turns);
+          }
+          summaries = turns;
+          send({
+            id: ++expectedId,
+            method: 'thread/turns/list',
+            params: { threadId, limit: 1, sortDirection: 'desc', itemsView: 'full' },
+          });
+        } else {
+          const page = message.result.data;
+          if (!Array.isArray(page) || page.length !== 1 || !Array.isArray(page[0]?.items)
+              || page[0].id !== summaries[0].id || page[0].status !== summaries[0].status
+              || page[0].itemsView !== 'full') return finish(failure('codex_protocol'));
+          finish(null, summaries, page[0]);
         }
       });
     });

@@ -50,7 +50,7 @@ test('title redaction precedes truncation and covers both unnamed IDs and event 
   }
 });
 
-test('projected content preserves genuine text without exposing attachments, tool calls or intermediate answers', () => {
+test('older summaries keep user and final text without attachments, tool calls or intermediate answers', () => {
   const items = [
     { ...user, content: [
       { type: 'image', url: 'hidden' }, { type: 'localImage', path: 'hidden' },
@@ -95,4 +95,49 @@ test('large summaries prioritize the newest messages and never split emoji at th
   const many = display([{ ...turn, items: Array.from({ length: 50 }, (_, i) => ({ ...reply, text: String(i) })) }]);
   assert.equal(many.messages.length, 32);
   assert.equal(many.messages.at(-1).text, '49');
+});
+
+test('only approved progress and recognized tool states enter the latest native turn', () => {
+  const current = { ...turn, id: 'new', status: 'inProgress', items: [user] };
+  const latest = { ...current, itemsView: 'full', items: [user] };
+  const active = { ...thread, status: { type: 'active', activeFlags: [] } };
+  const project = () => mobileConversation({ thread: active, turns: [current], latest }, { marker, cwd });
+  latest.items.push(
+    { type: 'fileChange', status: 'failed', changes: [{ path: 'private' }] },
+    { type: 'mcpToolCall', status: 'declined', arguments: 'private' },
+    { type: 'dynamicToolCall', status: 'completed', result: 'private' },
+    { type: 'collabAgentToolCall', status: 'inProgress', prompt: 'private' },
+    { type: 'commandExecution', status: 'unknown', text: 'private' },
+    { type: 'functionCallOutput', status: 'completed', output: 'private' },
+    { ...reply, phase: 'unknown', text: 'private' },
+  );
+  assert.deepEqual(project().messages.map((message) => message.text), [
+    '开始', '修改文件失败', '已拒绝调用 MCP 工具', '调用工具完成', '正在协调子任务',
+  ]);
+  for (const extra of [{ questions: [{}] }, { moderation: { moderated: true } },
+    { moderation: { moderated: false, display: { mode: 'hide' } } }]) {
+    latest.items.push({ ...reply, phase: 'commentary', ...extra });
+    assert.equal(project(), null);
+    latest.items.pop();
+    current.items.push({ ...reply, ...extra });
+    assert.equal(project(), null);
+    current.items.pop();
+  }
+  latest.id = 'wrong';
+  assert.equal(project(), null);
+  latest.id = current.id;
+  active.status = { type: 'idle' };
+  latest.status = current.status = 'completed';
+  latest.items.push({ ...reply, phase: 'partial_answer' });
+  assert.equal(project(), null);
+});
+
+test('frequent commands leave room for text and a trailing tool does not hide the final reply', () => {
+  const summary = { ...turn, id: 'latest' };
+  const completed = { type: 'commandExecution', status: 'completed' };
+  const latest = { ...summary, itemsView: 'full', items: [user,
+    { ...reply, phase: 'commentary', text: '检查中' }, ...Array(40).fill(completed), reply, completed] };
+  const { messages } = mobileConversation({ thread, turns: [summary], latest }, { marker, cwd });
+  assert.deepEqual(messages.filter((m) => m.kind !== 'tool').map((m) => m.text), ['开始', '检查中', '好的']);
+  assert.equal(messages.filter((m) => m.kind === 'tool').length, 8);
 });

@@ -347,3 +347,40 @@ test('a new snapshot drops stale messages and ignores unexpected roles and empty
   renderConversation(container, { messages: [] });
   assert.equal(container.childNodes.length, 0);
 });
+
+test('progress uses Markdown and tool status stays literal, even if it looks like a link', (t) => {
+  const tool = '[命令](https://example.org) <img src=x> **结果**';
+  const messages = [
+    { role: 'assistant', kind: 'progress', text: '正在 **检查** `app.js`。' },
+    { role: 'assistant', kind: 'tool', status: 'failed', text: tool },
+    { role: 'assistant', text: '已完成' },
+  ];
+  const container = render(t, ...messages);
+  const [progress, status, final] = container.children;
+  assert.equal(progress.getAttribute('aria-label'), 'Codex 进度');
+  assert.equal(progress.querySelector('strong').textContent, '检查');
+  assert.equal(progress.querySelector('code').textContent, 'app.js');
+  assert.equal(status.getAttribute('aria-label'), '工具状态');
+  assert.equal(status.textContent, tool);
+  assert.equal(status.childElementCount, 0);
+  assert.equal(final.getAttribute('aria-label'), 'Codex');
+  assert.equal(final.textContent, '已完成');
+});
+
+test('updates keep still-visible code and selection attached as the window advances', (t) => {
+  const code = { role: 'assistant', kind: 'progress', text: '```sh\necho hello\n```' };
+  const running = { role: 'assistant', kind: 'tool', status: 'inProgress', text: '正在执行命令' };
+  const container = render(t, { role: 'user', text: '检查' }, code, running, running);
+  const pre = container.querySelector('pre');
+  pre.scrollLeft = 80;
+  const selection = container.ownerDocument.getSelection();
+  selection.selectAllChildren(pre);
+  const completed = { ...running, status: 'completed', text: '命令执行完成' };
+  const snapshot = { messages: [{ ...code }, completed, running, { role: 'assistant', text: '完成' }] };
+  renderConversation(container, snapshot);
+  assert.equal(container.querySelector('pre'), pre);
+  assert.equal(pre.scrollLeft, 80);
+  assert.equal(selection.toString(), 'echo hello');
+  assert.deepEqual([...container.children].slice(1).map((article) => article.textContent), ['命令执行完成', '正在执行命令', '完成']);
+  assert.equal(container.querySelector('[data-role="user"]'), null);
+});

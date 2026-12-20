@@ -293,3 +293,42 @@ test('valid conversation controls and legacy unkeyed controls send only Herdr ar
   ];
   assert.deepEqual(controls, [...expected, ...expected]);
 });
+
+test('an active native read catches up on progress, keeping tool details local and the final answer distinct', async (t) => {
+  const { request, getKey, native, terminals } = await fixture(t);
+  const key = await getKey();
+  const current = native.turns[0];
+  current.id = 'private-turn';
+  const tool = { type: 'commandExecution', id: 'private-tool', status: 'inProgress', command: 'private-command' };
+  const latest = native.latest = { ...current, itemsView: 'full', items: [
+    ...current.items,
+    { type: 'agentMessage', text: '检查模块', phase: 'commentary' },
+    { type: 'reasoning', content: ['private-reasoning'] },
+    { type: 'hookPrompt', fragments: ['private-hook'] },
+    tool,
+  ] };
+  const first = (await request(auto, { key })).conversation;
+  assert.equal(first.status, 'active');
+  assert.deepEqual(first.messages.slice(2), [
+    { role: 'user', text: '继续' },
+    { role: 'assistant', kind: 'progress', text: '检查模块' },
+    { role: 'assistant', kind: 'tool', status: 'inProgress', text: '正在执行命令' },
+  ]);
+  tool.status = 'completed';
+  tool.aggregatedOutput = 'private-stdout';
+  latest.items.push({ type: 'agentMessage', phase: 'partial_answer', text: '检查通过' });
+  assert.deepEqual((await request(auto, { key })).conversation.messages.slice(-2), [
+    { role: 'assistant', kind: 'tool', status: 'completed', text: '执行命令完成' },
+    { role: 'assistant', kind: 'progress', text: '检查通过' },
+  ]);
+  current.status = latest.status = 'completed';
+  native.thread.status = { type: 'idle' };
+  const reply = { type: 'agentMessage', phase: 'final_answer', text: '已完成' };
+  current.items.push(reply);
+  latest.items.push(reply);
+  const done = (await request(auto, { key })).conversation;
+  assert.equal(done.status, 'idle');
+  assert.equal(done.messages.length, 7);
+  assert.deepEqual(done.messages.at(-1), { role: 'assistant', text: '已完成' });
+  assert.equal(terminals.length, 0);
+});
