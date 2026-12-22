@@ -1,7 +1,7 @@
 import { parseDeepLink } from './deep-link.js';
-import { ansiToText, renderAnsi } from './ansi.js?v=44';
-import { messageLabel, renderConversation } from './conversation.js?v=44';
-import { setupDrawerSwipe, setupPanels, setupTheme, setupViewport } from './shell.js?v=44';
+import { ansiToText, renderAnsi } from './ansi.js?v=45';
+import { messageLabel, renderConversation } from './conversation.js?v=45';
+import { setupDrawerSwipe, setupPanels, setupTheme, setupViewport } from './shell.js?v=45';
 
 const $ = (id) => document.getElementById(id);
 const OUTPUT_VIEW_KEY = 'herdr-mobile-bridge:output-view';

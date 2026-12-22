@@ -157,10 +157,11 @@ button:active:not(:disabled) { opacity: .72; }
 .keypad-heading { display: flex; align-items: center; gap: 8px; padding-left: 4px; font-size: 14px; }
 .keypad-heading span { color: var(--muted); font-size: 12px; }
 .keypad-heading button { margin-left: auto; }
-.keypad { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(66px, 1.2fr); gap: 6px; }
+.keypad { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(72px, 1.2fr); gap: 6px; }
 .keypad button { border-radius: 12px; background: var(--surface-2); font-size: 15px; font-weight: 550; }
 .keypad .danger-key { color: var(--danger); }
-.keypad [data-input-key="enter"] { grid-area: 1 / 5 / 3 / 6; background: var(--tint); color: var(--accent); }
+.keypad [data-input-key="shift+tab"] { font-size: 13px; line-height: 1.2; }
+.keypad [data-input-key="enter"] { background: var(--tint); color: var(--accent); }
 
 /* Native dialogs keep keyboard and touch interaction inside the open panel. */
 dialog {
@@ -359,21 +360,23 @@ select, .token-field input { width: 100%; min-width: 0; min-height: 44px; paddin
 :root[data-compact] .keypad-panel {
   display: grid;
   width: 100%;
-  grid-template-columns: repeat(4, minmax(44px, 1fr)) minmax(74px, 1.2fr);
-  gap: 4px;
+  grid-template-columns: repeat(4, minmax(44px, 1fr)) repeat(2, minmax(44px, 1.4fr));
+  gap: 3px;
   padding: 6px;
   margin-bottom: 6px;
   max-height: max(56px, calc(var(--visible-height) - 190px));
 }
 :root[data-compact] :is(.keypad-heading, .keypad) { display: contents; }
 :root[data-compact] :is(.keypad-heading strong, .keypad-heading span) { display: none; }
-:root[data-compact] #input-text-button { margin: 0; padding: 0 3px; font-size: 13px; grid-area: 2 / 5; }
-:root[data-compact] .keypad [data-input-key="enter"] { grid-area: 1 / 5; }
+:root[data-compact] #input-text-button { margin: 0; padding: 0 3px; font-size: 13px; grid-area: 1 / 6 / 3 / 7; }
 :root[data-compact] #output-scroll { padding-top: 5px; }
-@media (min-width: 600px) {
-  :root[data-compact] .keypad-panel { grid-template-columns: repeat(8, minmax(44px, 1fr)) minmax(62px, 1.4fr) minmax(76px, 1.5fr); }
-  :root[data-compact] #input-text-button { grid-area: 1 / 10; }
-  :root[data-compact] .keypad [data-input-key="enter"] { grid-area: 1 / 9; }
+:root[data-compact] .keypad .danger-key { font-size: 13px; }
+@media (min-width: 680px) {
+  :root[data-compact] .keypad-panel {
+    grid-template-columns: repeat(4, minmax(44px, 1fr)) minmax(72px, 1.4fr)
+      repeat(4, minmax(44px, 1fr)) minmax(62px, 1.4fr) minmax(76px, 1.5fr);
+  }
+  :root[data-compact] #input-text-button { grid-area: 1 / 11; }
 }
 @media (hover: hover) {
   :is(.icon-button, .option, .task-card, .task-filters button, .session-details summary):is(button, summary):hover:not(:disabled, [aria-current="true"], #reply-button) { background: var(--hover); }

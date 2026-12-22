@@ -1,11 +1,11 @@
 // Bump the shell cache whenever the dashboard assets change.  The service
 // worker is cache-first for the app shell, so keeping the old name would leave
 // existing phones serving stale JavaScript (including missing control views).
-const CACHE_NAME = 'herdr-mobile-v44';
+const CACHE_NAME = 'herdr-mobile-v45';
 const APP_SHELL = [
-  '/', '/index.html', '/styles.css?v=44', '/conversation.css?v=44', '/app.js?v=44',
-  '/shell.js?v=44', '/ansi.js?v=44', '/conversation.js?v=44', '/deep-link.js',
-  '/marked.js?v=44', '/code-color.js?v=44',
+  '/', '/index.html', '/styles.css?v=45', '/conversation.css?v=45', '/app.js?v=45',
+  '/shell.js?v=45', '/ansi.js?v=45', '/conversation.js?v=45', '/deep-link.js',
+  '/marked.js?v=45', '/code-color.js?v=45',
   '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png',
 ];
 
