@@ -69,9 +69,12 @@ then the first task in the list.
 - **Reply** by checking the title and workspace, typing at the bottom of the
   page, and tapping the up arrow. This sends the text followed by Enter.
   Blank replies are disabled.
-- **Send terminal keys** from **＋** beside the reply box. Enter, arrows,
-  Esc, Tab, Backspace, and `Ctrl+C` leave the draft untouched. The browser
-  asks for confirmation before sending `Ctrl+C`. Opening the keypad from the message view switches to the terminal.
+- **Send terminal keys** from **＋** beside the reply box. The fifth button
+  in the first row sends `Shift+Tab` in one tap. You cannot hold `Shift`
+  separately. The [default layout](#hot-update-the-keypad-and-styles)
+  also includes Enter, arrows, Esc, Tab, Backspace, and `Ctrl+C`.
+  Key presses leave the draft untouched. The browser asks for confirmation
+  before sending `Ctrl+C`, `Ctrl+D`, or `Ctrl+Z`. Opening the keypad from the message view switches to the terminal.
   In Codex panes, keys and text-only input require a successful, nonempty read of the current terminal.
   Closing the keypad while paused keeps updates paused. Tap **仅输入文字** to send the draft without
   pressing Enter.
@@ -174,9 +177,41 @@ herdr plugin log list --plugin herdr.mobile-bridge
 | Startup fails | Check `startup-error.log` in the state directory and the plugin log for port conflicts. Successful startup clears the error log. |
 | `restart_required:true` | Check `restart_reason`, directories, listener, socket path, and security options. On a configuration mismatch, `ensure` reports `reason=config_mismatch` and `restartRequired:true` and leaves the old process running. |
 
+### Hot-update the keypad and styles
+
+Hot updates are available from v46. **A full reload clears drafts.** When
+upgrading from an older page, save drafts elsewhere, then tap **重新加载新版**.
+If you see no banner, refresh the page to check for the new version.
+A web-only update keeps your sign-in valid.
+
+While signed in, connected, and in the foreground, the page checks every
+30 seconds. Tap **刷新任务** at the top of the task drawer to check sooner.
+Updates wait for the keypad to close and any send to finish. They preserve
+the selected task, both drafts, the text selection, and paused reading.
+The status and live output streams stay open.
+
+Edit [public/ui.json](public/ui.json) on the computer. Match `shell` to the
+page's `app.js` version. For example, `app.js?v=46` requires `"shell": 46`.
+
+- **Change the keypad** by editing only `keys`. List at least one key in
+  display order without duplicates, for example `["escape", "tab", "shift+tab", "enter"]`.
+  In addition to the defaults, you can use `ctrl+a`, `ctrl+d`, `ctrl+e`,
+  `ctrl+l`, `ctrl+u`, `ctrl+w`, and `ctrl+z`.
+- **Change the styles** by finishing both `public/styles.css` and
+  `public/conversation.css` before increasing `styles` by one, for example
+  from `0` to `1`. Prefer replacing each file from a complete temporary
+  copy. Increase the revision even when restoring an earlier design.
+
+If the configuration is invalid, a download fails, or either sheet has no
+CSS rules, the page keeps the current interface and tries again later.
+Browsers can accept partially written CSS. If an incorrect style has already
+taken effect, fix it and increase `styles` again. With offline caching enabled,
+an offline launch uses the cached default keypad and styles until the page reconnects.
+
 ### Updates and restarts
 
-**Web interface only** — Save drafts elsewhere, then reload or tap **重新加载新版**. Your existing sign-in stays valid.
+**HTML or JavaScript changes** require a full page reload. Save drafts
+elsewhere, then refresh or tap **重新加载新版**. Bridge can keep running.
 
 **Backend upgrade or new startup settings** — Run `pnpm install --frozen-lockfile` if dependencies changed. Confirm the instance and save drafts on every phone. These steps invalidate all sessions and pairing codes.
 

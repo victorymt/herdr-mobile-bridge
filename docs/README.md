@@ -8,6 +8,7 @@
 | --- | --- |
 | 首次连接手机 | [安装并链接](../README.zh-CN.md#安装并链接)，再用[一次性配对码](../README.zh-CN.md#手机端登录与配对)登录 |
 | 阅读对话、回复或操作终端 | [手机端控制](../README.zh-CN.md#手机端控制) · [启用 Codex 原生消息](../README.zh-CN.md#启用-codex-原生消息可选) |
+| 保持手机连接，调整按键或样式 | [热更新终端按键和样式](../README.zh-CN.md#热更新终端按键和样式) |
 | 配置手机推送 | [Caddy 局域网 HTTPS 示例](Caddyfile.lan.example) · [推送投递](../README.zh-CN.md#推送投递) |
 | 临时转发本机端口 | 用浏览器打开 [socat 连接指南](socat-phone-connection.html) |
 | 配对失败或页面无法连接 | [生命周期与故障排查](../README.zh-CN.md#生命周期与故障排查) · [配对目录问题记录](reports/2026-11-18-pair-bridge-not-running-analysis.md) |
@@ -44,6 +45,7 @@ Web Push 则使用本地投递队列。通知定位到窗格，消息正文由�
 | 登录和控制 | [服务入口](../src/index.js)、[HTTP 路由](../src/server.js)、[认证](../src/auth.js)、[Herdr 客户端](../src/herdr-client.js) | [配对](../test/pairing.test.js)、[接口](../test/bridge.test.js)、[Herdr](../test/herdr-client.test.js) |
 | 原生消息与目标校验 | [Codex 客户端](../src/codex-client.js)、[会话匹配与消息筛选](../src/codex-conversation.js) | [协议](../test/codex-client.test.js)、[消息](../test/codex-conversation.test.js)、[读写校验](../test/codex-output.test.js) |
 | 会话页和手势 | [页面](../public/index.html)、[交互](../public/app.js)、[抽屉与主题](../public/shell.js)、[布局](../public/styles.css) | [页面行为](../test/web-behavior.test.js)、[手势](../test/shell.test.js)、[控件](../test/web-ui.test.js) |
+| 按键和样式热更新 | [配置](../public/ui.json)、[更新逻辑](../public/ui-updates.js)、[离线缓存](../public/sw.js) | [连接和草稿](../test/web-behavior.test.js)、[缓存](../test/service-worker.test.js) |
 | 消息与终端排版 | [Markdown](../public/conversation.js)、[消息样式](../public/conversation.css)、[代码配色](../public/code-color.js)、[终端颜色](../public/ansi.js) | [消息排版](../test/conversation.test.js)、[配色](../test/code-color.test.js)、[终端](../test/ansi.test.js) |
 | 状态、通知和离线更新 | [钩子](../src/event-hook.js)、[事件](../src/event-bus.js)、[状态存储](../src/state-store.js)、[推送](../src/push-worker.js)、[离线缓存](../public/sw.js) | [事件](../test/event-bus.test.js)、[持久化](../test/state-store-atomic.test.js)、[投递](../test/push-reliability.test.js)、[缓存](../test/service-worker.test.js) |
 
@@ -53,7 +55,7 @@ Web Push 则使用本地投递队列。通知定位到窗格，消息正文由�
 node --test test/codex-client.test.js test/codex-conversation.test.js test/codex-output.test.js test/conversation.test.js
 ```
 
-修改页面时，同步检查 HTML 引用、模块导入和 Service Worker 缓存版本。升级内置的 Marked 前，
+发布新版 HTML 或 JavaScript 时，同步更新 HTML 引用、模块导入、`public/ui.json` 的 `shell` 和 Service Worker 缓存版本。升级内置的 Marked 前，
 先核对[发布包与许可证](../README.md#development)。完整回归使用 `pnpm run check` 和 `pnpm test`。
 手机触摸、系统剪贴板、推送和辅助技术另按[真机清单](lan-acceptance-checklist.md)验收。
 
