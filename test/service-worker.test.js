@@ -159,14 +159,17 @@ test('the installed shell serves the versioned page and all its modules offline'
   t.after(() => window.close());
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const conversation = readFileSync(new URL('../public/conversation.js', import.meta.url), 'utf8');
+  const ui = JSON.parse(readFileSync(new URL('../public/ui.json', import.meta.url), 'utf8'));
   const manifest = JSON.parse(readFileSync(new URL('../public/manifest.webmanifest', import.meta.url), 'utf8'));
   const script = window.document.querySelector('script[type="module"]').getAttribute('src');
   const styles = [...window.document.querySelectorAll('link[rel="stylesheet"]')].map((node) => node.getAttribute('href'));
   const manifestPath = window.document.querySelector('link[rel="manifest"]').getAttribute('href');
+  assert.equal(ui.shell, Number(version));
   assert.equal(script, `/app.js?v=${version}`);
   assert.deepEqual(styles, [`/styles.css?v=${version}`, `/conversation.css?v=${version}`]);
   const imports = [...`${app}\n${conversation}`.matchAll(/^import .*? from ['"]\.\/([^'"]+)['"]/gm)].map((match) => `/${match[1]}`);
   assert.ok(imports.includes(`/shell.js?v=${version}`));
+  assert.ok(imports.includes(`/ui-updates.js?v=${version}`));
   assert.ok(imports.includes(`/ansi.js?v=${version}`));
   assert.ok(imports.includes(`/conversation.js?v=${version}`));
   assert.ok(imports.includes(`/marked.js?v=${version}`));
@@ -177,6 +180,16 @@ test('the installed shell serves the versioned page and all its modules offline'
     assert.equal(await worker.request(path), path, `missing offline asset ${path}`);
   }
   assert.deepEqual(worker.network, []);
+});
+
+test('UI settings and hot styles bypass both the shell cache and the offline HTML fallback', async () => {
+  const worker = loadServiceWorker();
+  const version = (await worker.install()).split('-v').at(-1);
+  for (const path of ['/ui.json', '/ui.json?check=1', `/styles.css?v=${version}&hot=1`, `/conversation.css?hot=2&v=${version}`]) {
+    assert.equal(worker.request(path), undefined, path);
+  }
+  assert.deepEqual(worker.network, []);
+  assert.equal(await worker.request('/?hot=1'), '/index.html');
 });
 
 test('offline notification navigation gets the shell while session and control requests bypass the worker', async () => {

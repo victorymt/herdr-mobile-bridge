@@ -3,16 +3,19 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { messageLabel, renderConversation } from '../public/conversation.js';
+import { ALLOWED_INPUT_KEYS } from '../src/herdr-client.js';
 
-const [html, app, ansi, deepLink, shell] = await Promise.all(
-  ['index.html', 'app.js', 'ansi.js', 'deep-link.js', 'shell.js'].map((name) => readFile(new URL(`../public/${name}`, import.meta.url), 'utf8')),
+const [html, app, ansi, deepLink, shell, uiUpdates, uiJson] = await Promise.all(
+  ['index.html', 'app.js', 'ansi.js', 'deep-link.js', 'shell.js', 'ui-updates.js', 'ui.json'].map((name) => readFile(new URL(`../public/${name}`, import.meta.url), 'utf8')),
 );
+const uiConfig = JSON.parse(uiJson);
 // jsdom does not load ES modules. Inject the document-independent renderer
 // and run the browser-dependent modules inside the window.
 const script = `
 const { parseDeepLink } = (() => { ${deepLink.replace(/^export /gm, '')}; return { parseDeepLink }; })();
 const { ansiToText, renderAnsi } = (() => { ${ansi.replace(/^export /gm, '')}; return { ansiToText, renderAnsi }; })();
 ${shell.replace(/^export /gm, '')}
+${uiUpdates.replace(/^export /gm, '')}
 ${app.replace(/^import .*;\n/gm, '')}
 `;
 const LAST_TASK_KEY = 'herdr-mobile-bridge:last-task:v1';
@@ -166,6 +169,7 @@ function page(t, { bootPending = false, signedIn = true, ownerSession = false, i
       return Promise.resolve(reply({ text: `Output for ${pane?.title || pane?.display_agent || 'task'}` }));
     }
     if (path === '/api/discovery') return Promise.resolve(reply({ lan_proxy: { urls: [] } }));
+    if (path === '/ui.json') return Promise.resolve(reply({}, 404));
     return Promise.resolve(reply({ ok: true }));
   };
   window.messageLabel = messageLabel;
@@ -611,7 +615,8 @@ function timedPage(t, options = {}) {
       timers.set(id, { delay, fn: () => fn(...args) });
       return id;
     };
-    window.clearTimeout = (id) => { if (!timers.delete(id)) clear(id); };
+    // Like a browser, ignore cancellation of timers that already fired.
+    window.clearTimeout = (id) => { if (typeof id === 'symbol') timers.delete(id); else clear(id); };
   } });
   return {
     ...ui,
@@ -794,6 +799,227 @@ async function livePage(t) {
   }
   return { ...ui, signal, live, start, messages: ui.$('conversation-messages') };
 }
+
+function keypadKeys(ui) {
+  return [...ui.$('terminal-keys').querySelectorAll('[data-input-key]')].map((button) => button.dataset.inputKey);
+}
+
+async function pollUi(ui, config, status = 200) {
+  const manifest = ui.hold('/ui.json');
+  ui.fire(30_000);
+  await manifest.waitForRequest();
+  manifest.respond({ shell: uiConfig.shell, styles: 0, ...config }, status);
+  await tick();
+}
+
+function stagedStyles(ui) {
+  return [...ui.window.document.querySelectorAll('link[rel="stylesheet"][media="not all"]')];
+}
+
+function finishStyle(ui, link, result = 'load') {
+  // jsdom does not fetch link resources. Model load, empty CSS and network errors.
+  Object.defineProperty(link, 'sheet', { value: { cssRules: result === 'empty' ? [] : [{}] } });
+  link.dispatchEvent(new ui.window.Event(result === 'error' ? 'error' : 'load'));
+}
+
+test('the published UI configuration works at startup with the built-in keypad as fallback', async (t) => {
+  const ui = timedPage(t, { bootPending: true });
+  assert.ok(keypadKeys(ui).includes('shift+tab'));
+  assert.ok(Number.isSafeInteger(uiConfig.styles) && uiConfig.styles >= 0);
+  assert.ok(uiConfig.keys.length && uiConfig.keys.every((key) => ALLOWED_INPUT_KEYS.includes(key)));
+  assert.equal(new Set(uiConfig.keys).size, uiConfig.keys.length);
+  const initial = ui.hold('/ui.json');
+  assert.equal(ui.requests.some(({ path }) => path === '/ui.json'), false);
+  ui.boot.respond(state());
+  await initial.waitForRequest();
+  assert.equal(initial.request.options.cache, 'no-store');
+  assert.equal(initial.request.options.credentials, 'omit');
+  assert.equal(initial.request.options.redirect, 'error');
+  initial.respond(uiConfig);
+  await tick();
+  const styles = stagedStyles(ui);
+  assert.equal(styles.length, uiConfig.styles ? 2 : 0);
+  for (const link of styles) finishStyle(ui, link);
+  await tick();
+  assert.deepEqual(keypadKeys(ui), uiConfig.keys);
+});
+
+test('keypad checks preserve the live selection and both drafts, and only expose supported keys', async (t) => {
+  const ui = await livePage(t);
+  const live = ui.start();
+  const original = keypadKeys(ui);
+  const reply = ui.$('input-text');
+  ui.type('prompt-text', '新任务草稿');
+  ui.type('input-text', '保留草稿');
+  reply.focus();
+  reply.setSelectionRange(1, 3);
+  for (const bad of [
+    { keys: [] }, { keys: ['ctrl+q'] }, { keys: ['tab', 'tab'] }, { keys: ['TAB'] },
+    { keys: ['tab'], shell: uiConfig.shell + 1 }, { keys: ['tab'], styles: -1 },
+    { keys: ['tab'], styles: '/other.css' }, { keys: [{ key: 'tab', label: 'Enter' }] },
+  ]) {
+    await pollUi(ui, bad);
+    assert.deepEqual(keypadKeys(ui), original);
+    assert.equal(stagedStyles(ui).length, 0);
+  }
+  await pollUi(ui, { keys: ALLOWED_INPUT_KEYS });
+  assert.deepEqual(keypadKeys(ui), ALLOWED_INPUT_KEYS);
+  assert.equal(ui.$('terminal-keys').querySelector('[data-input-key="ctrl+z"]').disabled, true);
+  const keys = ['ctrl+d', 'ctrl+z', 'shift+tab', 'enter'];
+  await pollUi(ui, { keys });
+  assert.deepEqual(keypadKeys(ui), keys);
+  assert.equal(ui.selectedPane(), 'pane-a');
+  assert.equal(ui.window.document.activeElement, reply);
+  assert.deepEqual([reply.selectionStart, reply.selectionEnd], [1, 3]);
+  assert.equal(ui.$('prompt-text').value, '新任务草稿');
+  assert.equal(reply.value, '保留草稿');
+  assert.equal(ui.signal.aborted, false);
+  assert.equal(ui.streams.length, 1);
+  assert.equal(ui.streams[0].readyState, 1);
+  live.send(liveFrame('仍在生成'));
+  await tick();
+  assert.match(ui.messages.textContent, /仍在生成/);
+  const posts = () => ui.requests.filter(({ path }) => path.startsWith('/api/control/'));
+  const raw = ui.hold(codexPath);
+  ui.click('input-tools-toggle');
+  const button = (key) => ui.$('terminal-keys').querySelector(`[data-input-key="${key}"]`);
+  assert.equal(button('shift+tab').disabled, true);
+  raw.respond({ text: '已核对终端' });
+  await tick();
+  const prompts = [];
+  ui.window.confirm = (text) => { prompts.push(text); return false; };
+  for (const key of ['ctrl+d', 'ctrl+z']) {
+    assert.ok(button(key).classList.contains('danger-key'));
+    button(key).click();
+    assert.ok(prompts.at(-1).includes(key));
+  }
+  assert.equal(posts().length, 0);
+  button('shift+tab').click();
+  await tick();
+  assert.equal(posts().length, 1);
+  assert.deepEqual(JSON.parse(posts()[0].options.body), {
+    pane_id: 'pane-a', conversation_key: 'thread-a', keys: ['shift+tab'], text: '',
+  });
+  assert.equal(reply.value, '保留草稿');
+});
+
+test('a keypad update waits for the panel to close and for any pending send to finish', async (t) => {
+  const ui = timedPage(t);
+  await tick();
+  const original = keypadKeys(ui);
+  const pending = ui.hold('/ui.json');
+  ui.fire(30_000);
+  ui.click('input-tools-toggle');
+  pending.respond({ shell: uiConfig.shell, styles: 0, keys: ['tab'] });
+  await tick();
+  assert.deepEqual(keypadKeys(ui), original);
+  const send = ui.hold('/api/control/input');
+  ui.$('terminal-keys').querySelector('[data-input-key="tab"]').click();
+  const next = ui.hold('/ui.json');
+  ui.click('input-tools-toggle');
+  ui.fire(30_000);
+  assert.equal(next.request, undefined);
+  send.respond({ ok: true });
+  await next.waitForRequest();
+  next.respond({ shell: uiConfig.shell, styles: 0, keys: ['ctrl+a', 'tab'] });
+  await tick();
+  assert.deepEqual(keypadKeys(ui), ['ctrl+a', 'tab']);
+  assert.equal(ui.requests.filter(({ path }) => path === '/api/control/input').length, 1);
+});
+
+test('style and key changes are atomic, retryable and do not interrupt live output', async (t) => {
+  const ui = await livePage(t);
+  const live = ui.start();
+  const original = keypadKeys(ui);
+  const sheets = () => [...ui.window.document.querySelectorAll('link[rel="stylesheet"]')];
+  const current = sheets();
+  const change = { styles: 1, keys: ['ctrl+a', 'shift+tab'] };
+  const attempts = new Set();
+  for (const failure of ['error', 'empty', 'timeout']) {
+    await pollUi(ui, change);
+    const [first, second] = stagedStyles(ui);
+    attempts.add(second.href);
+    assert.equal(first.previousElementSibling, current[0]);
+    assert.equal(second.previousElementSibling, current[1]);
+    finishStyle(ui, first);
+    await tick();
+    assert.equal(first.media, 'not all');
+    assert.deepEqual(keypadKeys(ui), original);
+    if (failure === 'timeout') ui.fire(8000);
+    else finishStyle(ui, second, failure);
+    await tick();
+    assert.deepEqual(sheets(), current);
+    assert.deepEqual(keypadKeys(ui), original);
+  }
+  await pollUi(ui, change);
+  const ready = stagedStyles(ui);
+  assert.equal(ready.length, 2);
+  attempts.add(ready[1].href);
+  assert.equal(attempts.size, 4, 'each retry must bypass cached failed responses');
+  for (const [i, link] of ready.entries()) {
+    const url = new URL(link.href);
+    assert.equal(url.pathname, new URL(current[i].href).pathname);
+    assert.equal(url.searchParams.get('hot'), '1');
+    finishStyle(ui, link);
+  }
+  await tick();
+  assert.deepEqual(sheets(), ready);
+  assert.ok(ready.every((link) => !link.hasAttribute('media')));
+  assert.deepEqual(keypadKeys(ui), change.keys);
+  await pollUi(ui, change);
+  await pollUi(ui, { styles: 0, keys: original });
+  assert.equal(stagedStyles(ui).length, 0);
+  assert.deepEqual(keypadKeys(ui), change.keys);
+  assert.equal(ui.signal.aborted, false);
+  assert.equal(ui.streams.length, 1);
+  live.send(liveFrame('新样式仍在生成'));
+  await tick();
+  assert.match(ui.messages.textContent, /新样式仍在生成/);
+  assert.equal(ui.requests.some(({ options }) => options.method === 'POST'), false);
+});
+
+test('UI checks stop when hidden or offline and late responses cannot reach a new session', async (t) => {
+  const ui = timedPage(t);
+  await tick();
+  const original = keypadKeys(ui);
+  const hidden = ui.hold('/ui.json');
+  ui.fire(30_000);
+  ui.click('refresh-button');
+  assert.equal(ui.requests.filter(({ path }) => path === '/ui.json').length, 2);
+  Object.defineProperty(ui.window.document, 'hidden', { value: true, configurable: true });
+  ui.window.document.dispatchEvent(new ui.window.Event('visibilitychange'));
+  assert.equal(hidden.request.options.signal.aborted, true);
+  hidden.respond({ shell: uiConfig.shell, styles: 0, keys: ['left'] });
+  await tick();
+  assert.equal(ui.hasDelay(30_000), false);
+  assert.deepEqual(keypadKeys(ui), original);
+  Object.defineProperty(ui.window.document, 'hidden', { value: false });
+  ui.window.document.dispatchEvent(new ui.window.Event('visibilitychange'));
+  await tick();
+  await pollUi(ui, { keys: ['tab'], styles: 2 });
+  assert.equal(stagedStyles(ui).length, 2);
+  ui.connectivity(false);
+  await tick();
+  assert.equal(stagedStyles(ui).length, 0);
+  assert.equal(ui.hasDelay(30_000), false);
+  const delayed = ui.hold('/ui.json');
+  ui.connectivity(true);
+  await delayed.waitForRequest();
+  ui.click('logout-button');
+  await tick();
+  assert.equal(delayed.request.options.signal.aborted, true);
+  assert.equal(ui.hasDelay(30_000), false);
+  ui.login();
+  await tick();
+  delayed.respond({ shell: uiConfig.shell, styles: 0, keys: ['ctrl+d'] });
+  await tick();
+  assert.deepEqual(keypadKeys(ui), original);
+  const manual = ui.hold('/ui.json');
+  ui.click('refresh-button');
+  manual.respond({ shell: uiConfig.shell, styles: 0, keys: ['escape'] });
+  await tick();
+  assert.deepEqual(keypadKeys(ui), ['escape']);
+});
 
 test('a live read handles split UTF-8, heartbeats and batched snapshots until the final ordinary read', async (t) => {
   const ui = await livePage(t);
@@ -1156,7 +1382,7 @@ test('the keypad waits for the actual terminal, preserves the draft, and restore
   assert.equal(raw.request.url.searchParams.has('view'), false);
   assert.equal(enter.disabled, true);
   assert.equal(ui.$('input-text-button').disabled, true);
-  enter.dispatchEvent(new ui.window.Event('click'));
+  enter.dispatchEvent(new ui.window.Event('click', { bubbles: true }));
   raw.respond({}, 503);
   await tick();
   assert.equal(enter.disabled, true);
@@ -1217,7 +1443,7 @@ for (const key of ['thread-a', null]) {
     const fresh = ui.hold(codexPath);
     ui.click('output-refresh');
     assert.equal(enter.disabled, true);
-    enter.dispatchEvent(new ui.window.Event('click'));
+    enter.dispatchEvent(new ui.window.Event('click', { bubbles: true }));
     assert.equal(ui.requests.some(({ path }) => path.includes('/control/')), false);
     fresh.respond({ text: '新终端' });
     await tick();

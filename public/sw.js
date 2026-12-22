@@ -1,11 +1,10 @@
-// Bump the shell cache whenever the dashboard assets change.  The service
-// worker is cache-first for the app shell, so keeping the old name would leave
-// existing phones serving stale JavaScript (including missing control views).
-const CACHE_NAME = 'herdr-mobile-v45';
+// Bump this cache for a new offline shell. Compatible keypad and style
+// updates use /ui.json independently of the installed shell.
+const CACHE_NAME = 'herdr-mobile-v46';
 const APP_SHELL = [
-  '/', '/index.html', '/styles.css?v=45', '/conversation.css?v=45', '/app.js?v=45',
-  '/shell.js?v=45', '/ansi.js?v=45', '/conversation.js?v=45', '/deep-link.js',
-  '/marked.js?v=45', '/code-color.js?v=45',
+  '/', '/index.html', '/styles.css?v=46', '/conversation.css?v=46', '/app.js?v=46',
+  '/shell.js?v=46', '/ansi.js?v=46', '/conversation.js?v=46', '/deep-link.js',
+  '/marked.js?v=46', '/code-color.js?v=46', '/ui-updates.js?v=46',
   '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png',
 ];
 
@@ -34,6 +33,10 @@ self.addEventListener('fetch', (event) => {
   // API calls must stay network-only so an offline snapshot is never mistaken
   // for current Herdr state.
   if (url.pathname.startsWith('/api/')) return;
+  // The page keeps its current UI on failure. Never substitute offline HTML
+  // for a live update or accumulate a cache entry for every style revision.
+  if (url.pathname === '/ui.json') return;
+  if ((url.pathname === '/styles.css' || url.pathname === '/conversation.css') && url.searchParams.has('hot')) return;
   event.respondWith(caches.match(event.request).then((cached) => cached || fetch(event.request).then((response) => {
     if (!response.ok) return response;
     const copy = response.clone();

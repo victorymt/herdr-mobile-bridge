@@ -1,7 +1,8 @@
 import { parseDeepLink } from './deep-link.js';
-import { ansiToText, renderAnsi } from './ansi.js?v=45';
-import { messageLabel, renderConversation } from './conversation.js?v=45';
-import { setupDrawerSwipe, setupPanels, setupTheme, setupViewport } from './shell.js?v=45';
+import { ansiToText, renderAnsi } from './ansi.js?v=46';
+import { messageLabel, renderConversation } from './conversation.js?v=46';
+import { setupDrawerSwipe, setupPanels, setupTheme, setupViewport } from './shell.js?v=46';
+import { CONFIRM_KEYS, setupUiUpdates } from './ui-updates.js?v=46';
 
 const $ = (id) => document.getElementById(id);
 const OUTPUT_VIEW_KEY = 'herdr-mobile-bridge:output-view';
@@ -249,6 +250,7 @@ function setConnection(connected, reason = '', syncing = false) {
   updatePushAvailability();
   renderSelection();
   renderFocus();
+  uiUpdates.setActive(model.authenticated && model.connected && !document.hidden);
 }
 
 // A request started before a stream gap or a missing pane cannot certify the
@@ -1459,6 +1461,7 @@ function updateSendActions(target = selectedTask()) {
   $('input-text-button').disabled = keysDisabled || !input.value;
   for (const button of $('terminal-keys').querySelectorAll('[data-input-key]')) button.disabled = keysDisabled;
   $('recover-draft').disabled = unavailable;
+  uiUpdates.resume();
 }
 
 function updateControlCounts() {
@@ -1628,7 +1631,7 @@ async function sendPaneInput(button) {
   if (reply && !text.trim()) return;
   if (!text && !key) { $('input-error').textContent = '请输入文字或选择一个按键。'; return; }
   const name = paneIdentity(pane);
-  if (['ctrl+c', 'ctrl+d', 'ctrl+z'].includes(key) && typeof window.confirm === 'function' && !window.confirm(`向“${name}”发送 ${key}？`)) return;
+  if (CONFIRM_KEYS.has(key) && typeof window.confirm === 'function' && !window.confirm(`向“${name}”发送 ${key}？`)) return;
   button.classList.add('is-loading');
   model.controlBusy = true;
   renderControlAvailability(selectedTask());
@@ -1664,6 +1667,7 @@ function setKeypad(open) {
   const changed = $('terminal-keys').hidden === open;
   $('terminal-keys').hidden = !open;
   if (open) $('terminal-keys').focus({ preventScroll: true });
+  else if (changed) uiUpdates.resume();
   for (const id of ['input-tools-toggle', 'attention-keys']) {
     $(id).setAttribute('aria-expanded', String(open));
   }
@@ -1846,7 +1850,10 @@ function setupOutputScrolling() {
 }
 
 function setupConnectivityListeners() {
-  window.addEventListener('pagehide', invalidateOutputRequest);
+  window.addEventListener('pagehide', () => {
+    uiUpdates.setActive(false);
+    invalidateOutputRequest();
+  });
   window.addEventListener('pageshow', (event) => {
     if (event.persisted && model.authenticated && !document.hidden && navigator.onLine !== false) {
       revalidateState('正在同步最新状态…');
@@ -1878,6 +1885,7 @@ function setupConnectivityListeners() {
   document.addEventListener('visibilitychange', () => {
     restartPushStatus();
     if (document.hidden) {
+      uiUpdates.setActive(false);
       model.terminalVerified = false;
       invalidateOutputRequest();
       return;
@@ -1947,6 +1955,17 @@ const panels = setupPanels({
   },
 });
 
+const uiUpdates = setupUiUpdates({
+  busy: () => model.controlBusy,
+  applied(stylesChanged) {
+    updateSendActions();
+    if (stylesChanged) {
+      updateScrollGestures();
+      if (!model.outputPaused) scrollToLatest();
+    }
+  },
+});
+
 $('login-form').addEventListener('submit', login);
 $('discovery-refresh')?.addEventListener('click', discoverBridge);
 $('discovery-test')?.addEventListener('click', testDiscovery);
@@ -1967,7 +1986,11 @@ $('logout-button').addEventListener('click', logout);
 $('diagnostics-details')?.addEventListener('toggle', (event) => {
   if (event.currentTarget.open) void loadOwnerDiagnostics({ force: true });
 });
-$('refresh-button').addEventListener('click', () => { $('refresh-button').classList.add('is-spinning'); void refreshState().catch(() => {}); });
+$('refresh-button').addEventListener('click', () => {
+  $('refresh-button').classList.add('is-spinning');
+  void uiUpdates.check();
+  void refreshState().catch(() => {});
+});
 $('output-refresh').addEventListener('click', () => void loadPaneOutput());
 $('copy-output').addEventListener('click', () => copyOutput());
 $('recover-draft').addEventListener('click', recoverDraft);
@@ -2038,8 +2061,9 @@ $('input-form').addEventListener('submit', (event) => {
 });
 $('prompt-text').addEventListener('input', () => { clearControlError('prompt-error'); updateControlCounts(); });
 $('input-text').addEventListener('input', () => { clearControlError('input-error'); updateControlCounts(); });
-document.querySelectorAll('[data-input-key], #input-text-button').forEach((button) => {
-  button.addEventListener('click', () => void sendPaneInput(button));
+$('terminal-keys').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-input-key], #input-text-button');
+  if (button && !button.disabled) void sendPaneInput(button);
 });
 
 setupTheme();

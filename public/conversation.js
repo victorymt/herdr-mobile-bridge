@@ -1,5 +1,5 @@
-import { lexer, Tokenizer } from './marked.js?v=45';
-import { colorCode } from './code-color.js?v=45';
+import { lexer, Tokenizer } from './marked.js?v=46';
+import { colorCode } from './code-color.js?v=46';
 
 function cellCount(line, tableContent) {
   // Mask escaped pipes and paired backslashes. Only discard outer cells

@@ -160,7 +160,7 @@ button:active:not(:disabled) { opacity: .72; }
 .keypad { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(72px, 1.2fr); gap: 6px; }
 .keypad button { border-radius: 12px; background: var(--surface-2); font-size: 15px; font-weight: 550; }
 .keypad .danger-key { color: var(--danger); }
-.keypad [data-input-key="shift+tab"] { font-size: 13px; line-height: 1.2; }
+.keypad :is([data-input-key="shift+tab"], [data-input-key^="ctrl+"]) { font-size: 13px; line-height: 1.2; overflow-wrap: anywhere; }
 .keypad [data-input-key="enter"] { background: var(--tint); color: var(--accent); }
 
 /* Native dialogs keep keyboard and touch interaction inside the open panel. */
@@ -370,7 +370,6 @@ select, .token-field input { width: 100%; min-width: 0; min-height: 44px; paddin
 :root[data-compact] :is(.keypad-heading strong, .keypad-heading span) { display: none; }
 :root[data-compact] #input-text-button { margin: 0; padding: 0 3px; font-size: 13px; grid-area: 1 / 6 / 3 / 7; }
 :root[data-compact] #output-scroll { padding-top: 5px; }
-:root[data-compact] .keypad .danger-key { font-size: 13px; }
 @media (min-width: 680px) {
   :root[data-compact] .keypad-panel {
     grid-template-columns: repeat(4, minmax(44px, 1fr)) minmax(72px, 1.4fr)
